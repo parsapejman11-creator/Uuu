@@ -338,6 +338,7 @@ import {
   decodeCompactPlayerPose,
   lerpAngle,
   computeSmoothedRemoteTransform,
+  computeProjectedPingStateKey,
 } from './perf.ts';
 import {
   PLAYER_ANIM_STATE_TO_CODE,
@@ -3430,12 +3431,14 @@ test('Room invite URLs always derive dynamically from window.location (origin + 
   assert.equal(buildRoomInviteUrl(subIndex, 'K7M9P2X4'), 'https://games.example.org/fps/index.html#room=K7M9P2X4');
 });
 
-test('Lucky Spin catalog enforces Inferno Reaper as sole weapon skin and exact 65/25/8/2 rarity odds', () => {
+test('Lucky Spin catalog enforces Inferno Reaper as sole Inferno banner skin and exact 65/25/8/2 rarity odds', () => {
   const weaponSkins = COSMETIC_ITEMS.filter((it) => it.category === 'ak47_skin');
-  assert.equal(weaponSkins.length, 1);
+  assert.equal(weaponSkins.length, 2);
   assert.equal(weaponSkins[0].id, LEGENDARY_AK47_ID);
   assert.equal(weaponSkins[0].nameEn, 'Inferno Reaper');
   assert.equal(weaponSkins[0].rarity, 'legendary');
+  assert.equal(weaponSkins[1].id, 'ak_candy_cane_sovereign');
+  assert.equal(weaponSkins[1].rarity, 'legendary');
 
   const akBannerItems = getSpinBannerItems('ak47_inferno');
   const akLegendaries = akBannerItems.filter((it) => it.rarity === 'legendary');
@@ -5633,6 +5636,42 @@ test('Auto & Lite profiles, 5s benchmark, dynamic resolution, battery saver, vie
     lastNoticeMs: firstNotice.nextLastNoticeMs,
   });
   assert.equal(recoveryNotice.emit, false);
+
+  // Mobile low preset strictly caps DPR at 1.0 while high/promax cap at 1.5
+  assert.equal(
+    computeEffectivePixelRatio({
+      devicePixelRatio: 3,
+      resScale: 1.0,
+      preset: 'low',
+      isMobile: true,
+      isSoftwareGl: false,
+    }),
+    1.0
+  );
+  assert.equal(
+    computeEffectivePixelRatio({
+      devicePixelRatio: 3,
+      resScale: 1.65,
+      preset: 'promax',
+      isMobile: true,
+      isSoftwareGl: false,
+    }),
+    1.5
+  );
+
+  // Projected team ping key matches identically on unchanged frames and detects coordinate/distance changes
+  const pingKeyA = computeProjectedPingStateKey([
+    { id: 'p1', xPct: 48.5, yPct: 52.0, distM: 18, offscreen: false },
+  ]);
+  const pingKeySame = computeProjectedPingStateKey([
+    { id: 'p1', xPct: 48.5, yPct: 52.0, distM: 18, offscreen: false },
+  ]);
+  const pingKeyMoved = computeProjectedPingStateKey([
+    { id: 'p1', xPct: 49.0, yPct: 52.0, distM: 18, offscreen: false },
+  ]);
+  assert.equal(pingKeyA, pingKeySame);
+  assert.notEqual(pingKeyA, pingKeyMoved);
+  assert.equal(computeProjectedPingStateKey([]), '');
 });
 
 

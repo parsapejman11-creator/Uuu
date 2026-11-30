@@ -1,10 +1,12 @@
-import React, { Suspense, lazy, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
 import {
   COSMETIC_ITEM_BY_ID,
   CosmeticCategory,
   CosmeticsState,
+  LEGENDARY_AK47_CHRISTMAS_ID,
   LEGENDARY_AK47_ID,
   LEGENDARY_KATANA_ID,
+  LEGENDARY_SNIPER_CHRISTMAS_ID,
   LEGENDARY_SNIPER_ID,
   MYTHIC_M249_ID,
   MYTHIC_SHOTGUN_ID,
@@ -12,6 +14,7 @@ import {
 } from '../game/cosmetics';
 import { MYTHIC_PERK_SUMMARY_FA, MYTHIC_SHOTGUN_PERK_SUMMARY_FA } from '../game/mythicPerks';
 import type { SpinBannerId } from '../game/spins.config';
+import { getUiV4AdminThemeState, subscribeUiV4AdminTheme } from '../ui-v4/adminTheme';
 
 const TempestAegisPreview3D = lazy(() =>
   import('./TempestAegisPreview3D').then((m) => ({ default: m.TempestAegisPreview3D }))
@@ -22,8 +25,14 @@ const EclipseBreacherPreview3D = lazy(() =>
 const InfernoPreview3D = lazy(() =>
   import('./InfernoPreview3D').then((m) => ({ default: m.InfernoPreview3D }))
 );
+const CandyCanePreview3D = lazy(() =>
+  import('./CandyCanePreview3D').then((m) => ({ default: m.CandyCanePreview3D }))
+);
 const VoidPiercerPreview3D = lazy(() =>
   import('./VoidPiercerPreview3D').then((m) => ({ default: m.VoidPiercerPreview3D }))
+);
+const FrostbitePreview3D = lazy(() =>
+  import('./FrostbitePreview3D').then((m) => ({ default: m.FrostbitePreview3D }))
 );
 const SakuraKatanaPreview3D = lazy(() =>
   import('./SakuraKatanaPreview3D').then((m) => ({ default: m.SakuraKatanaPreview3D }))
@@ -37,6 +46,7 @@ interface WeaponSkinEntry {
   weaponNameFa: string;
   weaponNameEn: string;
   specialSkinId: string;
+  extraSkinIds?: readonly string[];
   defaultDescFa: string;
   spinBannerId: SpinBannerId;
 }
@@ -66,6 +76,7 @@ const WEAPON_SKIN_TABS: readonly WeaponSkinEntry[] = [
     weaponNameFa: 'کلاشنیکف AK-47',
     weaponNameEn: 'AK-47',
     specialSkinId: LEGENDARY_AK47_ID,
+    extraSkinIds: [LEGENDARY_AK47_CHRISTMAS_ID],
     defaultDescFa: 'نسخهٔ استاندارد چوب و فولاد AK-47.',
     spinBannerId: 'ak47_inferno',
   },
@@ -75,6 +86,7 @@ const WEAPON_SKIN_TABS: readonly WeaponSkinEntry[] = [
     weaponNameFa: 'اسنایپ AWM',
     weaponNameEn: 'AWM .338',
     specialSkinId: LEGENDARY_SNIPER_ID,
+    extraSkinIds: [LEGENDARY_SNIPER_CHRISTMAS_ID],
     defaultDescFa: 'نسخهٔ استاندارد AWM با دوربین تک‌تیرانداز کلاسیک.',
     spinBannerId: 'sniper_void',
   },
@@ -99,6 +111,9 @@ interface SkinsModalProps {
   onPlayVoidShotSound: () => void;
   onPlayVoidKillSound: (headshot: boolean) => void;
   onPlayVoidScopeSound: (entering: boolean) => void;
+  onPlayFrostbiteShotSound?: () => void;
+  onPlayFrostbiteKillSound?: (headshot: boolean) => void;
+  onPlayFrostbiteScopeSound?: (entering: boolean) => void;
   onPlayTempestShotSound: (heat01: number) => void;
   onPlayTempestKillSound: (headshot: boolean) => void;
   onPlayTempestReloadPhaseSound: (phase: 'open' | 'swap' | 'close' | 'charge') => void;
@@ -125,6 +140,9 @@ export const SkinsModal: React.FC<SkinsModalProps> = ({
   onPlayVoidShotSound,
   onPlayVoidKillSound,
   onPlayVoidScopeSound,
+  onPlayFrostbiteShotSound,
+  onPlayFrostbiteKillSound,
+  onPlayFrostbiteScopeSound,
   onPlayTempestShotSound,
   onPlayTempestKillSound,
   onPlayTempestReloadPhaseSound,
@@ -141,21 +159,44 @@ export const SkinsModal: React.FC<SkinsModalProps> = ({
   onClose,
 }) => {
   const [activeTabId, setActiveTabId] = useState<WeaponSkinTabId>('m249');
-  const [selectedChoice, setSelectedChoice] = useState<'default' | 'special'>(() =>
-    state.equipped.m249_skin === MYTHIC_M249_ID ? 'special' : 'special'
-  );
+  const [selectedChoice, setSelectedChoice] = useState<string>(MYTHIC_M249_ID);
+  const [adminThemeState, setAdminThemeState] = useState(() => getUiV4AdminThemeState());
+
+  useEffect(() => {
+    return subscribeUiV4AdminTheme(() => setAdminThemeState(getUiV4AdminThemeState()));
+  }, []);
+
+  const isChristmasAdminUnlocked =
+    adminThemeState.unlocked || adminThemeState.theme === 'christmas';
 
   const activeEntry = WEAPON_SKIN_TABS.find((w) => w.tabId === activeTabId) ?? WEAPON_SKIN_TABS[0];
-  const specialItem = COSMETIC_ITEM_BY_ID.get(activeEntry.specialSkinId);
-  const ownsSpecial = state.ownedIds.includes(activeEntry.specialSkinId);
+  const entrySpecialIds = [activeEntry.specialSkinId, ...(activeEntry.extraSkinIds ?? [])].filter(
+    (skinId) =>
+      (skinId !== LEGENDARY_AK47_CHRISTMAS_ID && skinId !== LEGENDARY_SNIPER_CHRISTMAS_ID) ||
+      isChristmasAdminUnlocked ||
+      state.ownedIds.includes(skinId)
+  );
+  const activeSpecialId =
+    selectedChoice !== 'default' && entrySpecialIds.includes(selectedChoice)
+      ? selectedChoice
+      : activeEntry.specialSkinId;
+  const specialItem = COSMETIC_ITEM_BY_ID.get(activeSpecialId);
   const equippedSkinId = state.equipped[activeEntry.category] ?? null;
   const isDefaultEquipped = equippedSkinId === null;
-  const isSpecialEquipped = equippedSkinId === activeEntry.specialSkinId;
-  const specialRarityMeta = specialItem ? RARITY_META[specialItem.rarity] : RARITY_META.legendary;
 
   const handleSelectTab = (entry: WeaponSkinEntry) => {
     setActiveTabId(entry.tabId);
-    setSelectedChoice(state.equipped[entry.category] === entry.specialSkinId ? 'special' : 'special');
+    const eq = state.equipped[entry.category];
+    const ids = [entry.specialSkinId, ...(entry.extraSkinIds ?? [])];
+    if (eq && ids.includes(eq)) {
+      setSelectedChoice(eq);
+    } else if (entry.tabId === 'ak47' && isChristmasAdminUnlocked) {
+      setSelectedChoice(LEGENDARY_AK47_CHRISTMAS_ID);
+    } else if (entry.tabId === 'sniper' && isChristmasAdminUnlocked) {
+      setSelectedChoice(LEGENDARY_SNIPER_CHRISTMAS_ID);
+    } else {
+      setSelectedChoice(entry.specialSkinId);
+    }
   };
 
   return (
@@ -193,8 +234,10 @@ export const SkinsModal: React.FC<SkinsModalProps> = ({
         <div className="skins-weapon-tabs" role="tablist" aria-label="سلاح‌ها">
           {WEAPON_SKIN_TABS.map((entry) => {
             const isTabActive = entry.tabId === activeTabId;
-            const hasSpecialEquipped = state.equipped[entry.category] === entry.specialSkinId;
-            const item = COSMETIC_ITEM_BY_ID.get(entry.specialSkinId);
+            const eqId = state.equipped[entry.category];
+            const entryIds = [entry.specialSkinId, ...(entry.extraSkinIds ?? [])];
+            const hasSpecialEquipped = eqId !== null && entryIds.includes(eqId);
+            const item = eqId ? COSMETIC_ITEM_BY_ID.get(eqId) : COSMETIC_ITEM_BY_ID.get(entry.specialSkinId);
             return (
               <button
                 key={entry.tabId}
@@ -249,71 +292,112 @@ export const SkinsModal: React.FC<SkinsModalProps> = ({
               </button>
             </div>
 
-            {/* Special Skin Card (Mythic / Legendary) */}
-            {specialItem && (
-              <div
-                className={`skins-choice-card rarity-${specialItem.rarity}${
-                  specialItem.id === LEGENDARY_SNIPER_ID ? ' is-void-leg' : ''
-                }${specialItem.id === MYTHIC_SHOTGUN_ID ? ' is-eclipse-mythic' : ''}${selectedChoice === 'special' ? ' is-selected' : ''}${
-                  isSpecialEquipped ? ' is-equipped' : ''
-                }`}
-                data-testid={`skin-card-${activeEntry.tabId}-special`}
-                onClick={() => setSelectedChoice('special')}
-              >
-                <div className="skins-choice-top">
-                  <span
-                    className={`skins-rarity-pill rarity-${specialItem.rarity}`}
-                    style={{
-                      color:
-                        specialItem.id === MYTHIC_SHOTGUN_ID
-                          ? '#f59e0b'
-                          : specialItem.id === LEGENDARY_SNIPER_ID
-                            ? '#22d3ee'
-                            : specialItem.id === LEGENDARY_KATANA_ID
-                              ? '#f472b6'
-                              : specialRarityMeta.colorHex,
-                    }}
-                  >
-                    {specialRarityMeta.labelFa}
-                  </span>
-                  <span className="skins-owned-label">{ownsSpecial ? 'باز شده ✓' : 'قفل'}</span>
-                </div>
-                <div className="skins-choice-name">{specialItem.nameFa}</div>
-                <div className="skins-choice-en" dir="ltr">
-                  {specialItem.nameEn}
-                </div>
-                {ownsSpecial ? (
-                  <button
-                    type="button"
-                    data-testid={`btn-equip-${activeEntry.tabId}-special`}
-                    className={`skins-action-btn primary${isSpecialEquipped ? ' is-active' : ''}`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setSelectedChoice('special');
-                      onEquipSkin(activeEntry.category, specialItem.id);
-                    }}
-                  >
-                    {isSpecialEquipped ? 'انتخاب‌شده ✓' : 'انتخاب (Equip)'}
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    data-testid={`btn-goto-spin-${activeEntry.tabId}`}
-                    className="skins-action-btn locked"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      if (onOpenSpinBanner) {
-                        onOpenSpinBanner(activeEntry.spinBannerId);
-                      } else {
-                        setSelectedChoice('special');
+            {/* Special Skin Cards (Mythic / Legendary) */}
+            {entrySpecialIds.map((skinId) => {
+              const cardItem = COSMETIC_ITEM_BY_ID.get(skinId);
+              if (!cardItem) return null;
+              const isPrimary = skinId === activeEntry.specialSkinId;
+              const isChristmas =
+                skinId === LEGENDARY_AK47_CHRISTMAS_ID ||
+                skinId === LEGENDARY_SNIPER_CHRISTMAS_ID;
+              const ownsThis =
+                state.ownedIds.includes(skinId) || (isChristmas && isChristmasAdminUnlocked);
+              const isThisEquipped = equippedSkinId === skinId;
+              const isThisSelected = selectedChoice !== 'default' && activeSpecialId === skinId;
+              const rarityMeta = RARITY_META[cardItem.rarity];
+
+              return (
+                <div
+                  key={skinId}
+                  className={`skins-choice-card rarity-${cardItem.rarity}${
+                    cardItem.id === LEGENDARY_SNIPER_ID ? ' is-void-leg' : ''
+                  }${cardItem.id === MYTHIC_SHOTGUN_ID ? ' is-eclipse-mythic' : ''}${
+                    isThisSelected ? ' is-selected' : ''
+                  }${isThisEquipped ? ' is-equipped' : ''}`}
+                  data-testid={
+                    isPrimary ? `skin-card-${activeEntry.tabId}-special` : `skin-card-${skinId}`
+                  }
+                  onClick={() => setSelectedChoice(skinId)}
+                >
+                  <div className="skins-choice-top">
+                    <span
+                      className={`skins-rarity-pill rarity-${cardItem.rarity}`}
+                      style={{
+                        color:
+                          cardItem.id === LEGENDARY_AK47_CHRISTMAS_ID
+                            ? '#fb7185'
+                            : cardItem.id === LEGENDARY_SNIPER_CHRISTMAS_ID
+                              ? '#38bdf8'
+                              : cardItem.id === MYTHIC_SHOTGUN_ID
+                                ? '#f59e0b'
+                                : cardItem.id === LEGENDARY_SNIPER_ID
+                                  ? '#22d3ee'
+                                  : cardItem.id === LEGENDARY_KATANA_ID
+                                    ? '#f472b6'
+                                    : rarityMeta.colorHex,
+                      }}
+                    >
+                      {isChristmas ? '❄ لجندری کریسمس' : rarityMeta.labelFa}
+                    </span>
+                    <span className="skins-owned-label">
+                      {ownsThis
+                        ? isChristmas && isChristmasAdminUnlocked && !state.ownedIds.includes(skinId)
+                          ? 'تست ادمین ✓'
+                          : 'باز شده ✓'
+                        : 'قفل'}
+                    </span>
+                  </div>
+                  <div className="skins-choice-name">{cardItem.nameFa}</div>
+                  <div className="skins-choice-en" dir="ltr">
+                    {cardItem.nameEn}
+                  </div>
+                  {ownsThis ? (
+                    <button
+                      type="button"
+                      data-testid={
+                        isPrimary ? `btn-equip-${activeEntry.tabId}-special` : `btn-equip-${skinId}`
                       }
-                    }}
-                  >
-                    باز کردن در اسپین
-                  </button>
-                )}
-              </div>
-            )}
+                      className={`skins-action-btn primary${isThisEquipped ? ' is-active' : ''}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSelectedChoice(skinId);
+                        onEquipSkin(activeEntry.category, cardItem.id);
+                      }}
+                    >
+                      {isThisEquipped ? 'انتخاب‌شده ✓' : 'انتخاب (Equip)'}
+                    </button>
+                  ) : isChristmas ? (
+                    <button
+                      type="button"
+                      data-testid={`btn-preview-${skinId}`}
+                      className="skins-action-btn locked"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSelectedChoice(skinId);
+                      }}
+                    >
+                      پیش‌نمایش سه‌بعدی
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      data-testid={`btn-goto-spin-${activeEntry.tabId}`}
+                      className="skins-action-btn locked"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (onOpenSpinBanner) {
+                          onOpenSpinBanner(activeEntry.spinBannerId);
+                        } else {
+                          setSelectedChoice(skinId);
+                        }
+                      }}
+                    >
+                      باز کردن در اسپین
+                    </button>
+                  )}
+                </div>
+              );
+            })}
           </div>
 
           {/* 3D Preview Stage */}
@@ -359,18 +443,34 @@ export const SkinsModal: React.FC<SkinsModalProps> = ({
                     onTriggerEmoteSound={onPlayTempestEmoteSound}
                   />
                 ) : activeEntry.tabId === 'ak47' ? (
-                  <InfernoPreview3D
-                    reducedMotion={reducedMotion}
-                    showDemoControls
-                    onTriggerFireSound={onPlayFireSound}
-                    onTriggerKillSound={onPlayInfernoKillSound}
-                  />
+                  activeSpecialId === LEGENDARY_AK47_CHRISTMAS_ID ? (
+                    <CandyCanePreview3D
+                      reducedMotion={reducedMotion}
+                      showDemoControls
+                      onTriggerFireSound={onPlayFireSound}
+                    />
+                  ) : (
+                    <InfernoPreview3D
+                      reducedMotion={reducedMotion}
+                      showDemoControls
+                      onTriggerFireSound={onPlayFireSound}
+                      onTriggerKillSound={onPlayInfernoKillSound}
+                    />
+                  )
                 ) : activeEntry.tabId === 'katana' ? (
                   <SakuraKatanaPreview3D
                     reducedMotion={reducedMotion}
                     showDemoControls
                     onTriggerSlashSound={onPlaySakuraSlashSound}
                     onTriggerKillSound={onPlaySakuraKillSound}
+                  />
+                ) : activeSpecialId === LEGENDARY_SNIPER_CHRISTMAS_ID ? (
+                  <FrostbitePreview3D
+                    reducedMotion={reducedMotion}
+                    showDemoControls
+                    onTriggerFireSound={onPlayFrostbiteShotSound}
+                    onTriggerKillSound={onPlayFrostbiteKillSound}
+                    onTriggerScopeSound={onPlayFrostbiteScopeSound}
                   />
                 ) : (
                   <VoidPiercerPreview3D
@@ -384,7 +484,7 @@ export const SkinsModal: React.FC<SkinsModalProps> = ({
               </Suspense>
             )}
 
-            {selectedChoice === 'special' && activeEntry.tabId !== 'm249' && activeEntry.tabId !== 'shotgun' && specialItem && (
+            {selectedChoice !== 'default' && activeEntry.tabId !== 'm249' && activeEntry.tabId !== 'shotgun' && specialItem && (
               <div className="skins-cosmetic-note">{specialItem.descriptionFa}</div>
             )}
             {selectedChoice === 'default' && (activeEntry.tabId === 'm249' || activeEntry.tabId === 'shotgun') && (

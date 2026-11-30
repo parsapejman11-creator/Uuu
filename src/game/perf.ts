@@ -60,7 +60,7 @@ export function computeEffectivePixelRatio(params: {
       params.preset === 'potato'
         ? 0.9
         : params.preset === 'low'
-          ? 1.15
+          ? 1.0
           : params.preset === 'med' || params.preset === 'auto'
             ? 1.35
             : MOBILE_MAX_PIXEL_RATIO;
@@ -1004,4 +1004,27 @@ export function computeSmoothedRemoteTransform(params: {
     yaw: lerpAngle(params.curYaw, params.targetYaw, yawAlpha),
     snapped: false,
   };
+}
+
+/**
+ * Compact equality key for projected 3D team ping HUD markers so React state
+ * updates only when positions, distances, or visibility actually change.
+ */
+export function computeProjectedPingStateKey(
+  pings: ReadonlyArray<{
+    id: string;
+    xPct: number;
+    yPct: number;
+    distM: number;
+    offscreen: boolean;
+  }>
+): string {
+  if (pings.length === 0) return '';
+  let key = '';
+  for (let i = 0; i < pings.length; i++) {
+    const p = pings[i];
+    if (i > 0) key += ';';
+    key += `${p.id}:${p.xPct}:${p.yPct}:${p.distM}:${p.offscreen ? 1 : 0}`;
+  }
+  return key;
 }

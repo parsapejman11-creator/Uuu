@@ -1,19 +1,24 @@
 import React, { useMemo, useState } from 'react';
 import { MAP_LIST, WEAPON_CATALOG, type MapId, type WeaponId } from '../game/rules';
+import { APP_CREATOR } from '../game/version';
 import { useUiV3 } from './UiV3Context';
-import { UI_V3_STAGE_LABEL, UI_V3_STAGE_NOTICE_FA, UI_V3_TITLE_FA } from './uiV3Store';
+import {
+  UI_V3_PLAY_LOCKED_NOTICE_FA,
+  UI_V3_STAGE_LABEL,
+  UI_V3_STAGE_NOTICE_FA,
+  UI_V3_SWITCH_TO_V4_BTN_FA,
+  UI_V3_TITLE_FA,
+} from './uiV3Store';
 import { BidiText, GlassButton, GlassCard, GlassTabs } from './primitives';
 import {
   IconCameraMark,
   IconCheck,
   IconFullscreen,
-  IconGlobe,
   IconHistory,
+  IconLock,
   IconPalette,
-  IconPlay,
   IconSliders,
   IconSparkles,
-  IconTarget,
 } from './icons';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 
@@ -102,6 +107,15 @@ export const MainMenuV3: React.FC = React.memo(() => {
                 <bdi dir="ltr" className="uiv3-bidi-ltr">
                   FPS {state.fpsLabel}
                 </bdi>
+                <span className="uiv3-dot" aria-hidden="true">
+                  ·
+                </span>
+                <span data-testid="uiv3-creator-credit">
+                  سازنده:{' '}
+                  <bdi dir="ltr" className="uiv3-bidi-ltr">
+                    {APP_CREATOR}
+                  </bdi>
+                </span>
               </div>
             </div>
           </div>
@@ -185,18 +199,47 @@ export const MainMenuV3: React.FC = React.memo(() => {
               </div>
             </div>
 
-            <div className="uiv3-cta-stack">
+            <div
+              className="uiv3-lock-banner"
+              data-testid="uiv3-play-locked-banner"
+              role="status"
+            >
+              <div className="uiv3-lock-banner-head">
+                <span className="uiv3-lock-icon-badge" aria-hidden="true">
+                  <IconLock size={15} />
+                </span>
+                <p className="uiv3-lock-msg" data-testid="uiv3-play-locked-msg">
+                  <BidiText text={UI_V3_PLAY_LOCKED_NOTICE_FA} />
+                </p>
+              </div>
+              <button
+                type="button"
+                className="uiv3-switch-v4-btn"
+                data-testid="uiv3-btn-switch-to-v4"
+                onClick={() => {
+                  dispatch({ type: 'FEEDBACK', kind: 'confirm' });
+                  dispatch({ type: 'SELECT_UI_MODE', mode: 'v4' });
+                }}
+              >
+                <IconSparkles size={15} />
+                <span>
+                  <BidiText text={UI_V3_SWITCH_TO_V4_BTN_FA} />
+                </span>
+              </button>
+            </div>
+
+            <div className="uiv3-cta-stack is-locked-group">
               <GlassButton
                 id="btn-start-game"
                 data-testid="uiv3-btn-start-offline"
-                variant="primary"
+                variant="secondary"
                 size="lg"
                 block
-                icon={<IconPlay size={18} />}
-                onClick={() => {
-                  dispatch({ type: 'FEEDBACK', kind: 'confirm' });
-                  dispatch({ type: 'START_OFFLINE' });
-                }}
+                disabled
+                aria-disabled="true"
+                className="is-locked"
+                title={UI_V3_PLAY_LOCKED_NOTICE_FA}
+                icon={<IconLock size={16} />}
               >
                 شروع عملیات آفلاین
               </GlassButton>
@@ -204,14 +247,14 @@ export const MainMenuV3: React.FC = React.memo(() => {
               <div className="uiv3-cta-pair">
                 <GlassButton
                   data-testid="uiv3-btn-open-online"
-                  variant="accent"
+                  variant="secondary"
                   size="md"
                   block
-                  icon={<IconGlobe size={17} />}
-                  onClick={() => {
-                    dispatch({ type: 'FEEDBACK', kind: 'tap' });
-                    dispatch({ type: 'OPEN_ONLINE' });
-                  }}
+                  disabled
+                  aria-disabled="true"
+                  className="is-locked"
+                  title={UI_V3_PLAY_LOCKED_NOTICE_FA}
+                  icon={<IconLock size={15} />}
                 >
                   <BidiText text="آنلاین (1v1 / 2v2)" />
                 </GlassButton>
@@ -220,11 +263,11 @@ export const MainMenuV3: React.FC = React.memo(() => {
                   variant="secondary"
                   size="md"
                   block
-                  icon={<IconTarget size={17} />}
-                  onClick={() => {
-                    dispatch({ type: 'FEEDBACK', kind: 'tap' });
-                    dispatch({ type: 'OPEN_TRAINING' });
-                  }}
+                  disabled
+                  aria-disabled="true"
+                  className="is-locked"
+                  title={UI_V3_PLAY_LOCKED_NOTICE_FA}
+                  icon={<IconLock size={15} />}
                 >
                   تمرین و آموزش
                 </GlassButton>

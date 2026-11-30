@@ -357,12 +357,14 @@ export const EclipseBreacherPreview3D: React.FC<EclipseBreacherPreview3DProps> =
         dom.addEventListener('pointerdown', onPointerDown);
         window.addEventListener('pointermove', onPointerMove);
         window.addEventListener('pointerup', onPointerUp);
+        window.addEventListener('pointercancel', onPointerUp);
 
         cleanupPreview = () => {
           actionsRef.current = null;
           dom.removeEventListener('pointerdown', onPointerDown);
           window.removeEventListener('pointermove', onPointerMove);
           window.removeEventListener('pointerup', onPointerUp);
+          window.removeEventListener('pointercancel', onPointerUp);
           attachment.detach();
           shotgun.dispose();
           vfx.dispose();

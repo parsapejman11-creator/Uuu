@@ -194,12 +194,14 @@ export const VoidPiercerPreview3D: React.FC<VoidPiercerPreview3DProps> = React.m
         dom.addEventListener('pointerdown', onPointerDown);
         window.addEventListener('pointermove', onPointerMove);
         window.addEventListener('pointerup', onPointerUp);
+        window.addEventListener('pointercancel', onPointerUp);
 
         cleanupPreview = () => {
           actionsRef.current = null;
           dom.removeEventListener('pointerdown', onPointerDown);
           window.removeEventListener('pointermove', onPointerMove);
           window.removeEventListener('pointerup', onPointerUp);
+          window.removeEventListener('pointercancel', onPointerUp);
           attachment.detach();
           vfx.dispose();
           sniper.dispose();

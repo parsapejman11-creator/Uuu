@@ -1,9 +1,69 @@
 /**
- * Tactile UI click sound & optional haptic feedback (shared across Legacy & Liquid Glass UIs).
+ * Tactile Web Audio API UI sound effects & optional haptic feedback.
+ * Zero external audio files — synthesized with lightweight, short-lived oscillators.
  * Respects master soundEnabled, vibrationEnabled, reducedMotion, and UI feedback toggles.
  */
 
 export type UiFeedbackKind = 'tap' | 'primary' | 'toggle' | 'back';
+
+export interface UiSoundProfile {
+  readonly oscType: OscillatorType;
+  readonly startHz: number;
+  readonly endHz: number;
+  readonly durationSec: number;
+  readonly peakGain: number;
+  readonly secondaryChirp?: {
+    readonly delaySec: number;
+    readonly startHz: number;
+    readonly endHz: number;
+    readonly durationSec: number;
+    readonly peakGain: number;
+  };
+}
+
+export function getUiSoundProfile(kind: UiFeedbackKind): UiSoundProfile {
+  if (kind === 'primary') {
+    return {
+      oscType: 'triangle',
+      startHz: 210,
+      endHz: 88,
+      durationSec: 0.036,
+      peakGain: 0.055,
+      secondaryChirp: {
+        delaySec: 0.014,
+        startHz: 620,
+        endHz: 940,
+        durationSec: 0.038,
+        peakGain: 0.042,
+      },
+    };
+  }
+  if (kind === 'toggle') {
+    return {
+      oscType: 'sine',
+      startHz: 790,
+      endHz: 510,
+      durationSec: 0.018,
+      peakGain: 0.026,
+    };
+  }
+  if (kind === 'back') {
+    return {
+      oscType: 'sine',
+      startHz: 460,
+      endHz: 270,
+      durationSec: 0.02,
+      peakGain: 0.024,
+    };
+  }
+  return {
+    oscType: 'sine',
+    startHz: 710,
+    endHz: 410,
+    durationSec: 0.016,
+    peakGain: 0.026,
+  };
+}
 
 let sharedUiAudioCtx: AudioContext | null = null;
 
@@ -11,9 +71,6 @@ function getUiAudioContext(): AudioContext | null {
   try {
     if (typeof window === 'undefined') return null;
     if (sharedUiAudioCtx) {
-      if (sharedUiAudioCtx.state === 'suspended') {
-        void sharedUiAudioCtx.resume().catch(() => {});
-      }
       return sharedUiAudioCtx;
     }
     const Ctor =
@@ -26,33 +83,66 @@ function getUiAudioContext(): AudioContext | null {
   }
 }
 
-export function playUiClickSound(kind: UiFeedbackKind = 'tap'): void {
-  const ctx = getUiAudioContext();
-  if (!ctx || ctx.state !== 'running') return;
+function scheduleUiSound(ctx: AudioContext, kind: UiFeedbackKind): void {
+  if (ctx.state !== 'running') return;
   try {
+    const profile = getUiSoundProfile(kind);
     const now = ctx.currentTime;
+
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
-    osc.type = kind === 'primary' ? 'triangle' : 'sine';
-
-    const startHz = kind === 'primary' ? 760 : kind === 'toggle' ? 680 : kind === 'back' ? 480 : 620;
-    const endHz = kind === 'primary' ? 420 : kind === 'back' ? 290 : 340;
-    const dur = kind === 'primary' ? 0.032 : 0.022;
-    const peakGain = kind === 'primary' ? 0.042 : 0.028;
-
-    osc.frequency.setValueAtTime(startHz, now);
-    osc.frequency.exponentialRampToValueAtTime(endHz, now + dur);
+    osc.type = profile.oscType;
+    osc.frequency.setValueAtTime(profile.startHz, now);
+    osc.frequency.exponentialRampToValueAtTime(profile.endHz, now + profile.durationSec);
 
     gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.linearRampToValueAtTime(peakGain, now + 0.003);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+    gain.gain.linearRampToValueAtTime(profile.peakGain, now + 0.0025);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + profile.durationSec);
 
     osc.connect(gain);
     gain.connect(ctx.destination);
     osc.start(now);
-    osc.stop(now + dur + 0.006);
+    osc.stop(now + profile.durationSec + 0.006);
+
+    if (profile.secondaryChirp) {
+      const ch = profile.secondaryChirp;
+      const t0 = now + ch.delaySec;
+      const osc2 = ctx.createOscillator();
+      const gain2 = ctx.createGain();
+      osc2.type = 'sine';
+      osc2.frequency.setValueAtTime(ch.startHz, t0);
+      osc2.frequency.exponentialRampToValueAtTime(ch.endHz, t0 + ch.durationSec);
+
+      gain2.gain.setValueAtTime(0.0001, t0);
+      gain2.gain.linearRampToValueAtTime(ch.peakGain, t0 + 0.003);
+      gain2.gain.exponentialRampToValueAtTime(0.0001, t0 + ch.durationSec);
+
+      osc2.connect(gain2);
+      gain2.connect(ctx.destination);
+      osc2.start(t0);
+      osc2.stop(t0 + ch.durationSec + 0.006);
+    }
   } catch {
-    // Ignore AudioContext gesture restrictions
+    // Ignore AudioContext gesture or node scheduling restrictions
+  }
+}
+
+export function playUiClickSound(kind: UiFeedbackKind = 'tap'): void {
+  const ctx = getUiAudioContext();
+  if (!ctx) return;
+  if (ctx.state === 'running') {
+    scheduleUiSound(ctx, kind);
+    return;
+  }
+  if (ctx.state === 'suspended') {
+    void ctx
+      .resume()
+      .then(() => {
+        scheduleUiSound(ctx, kind);
+      })
+      .catch(() => {
+        // Ignore blocked autoplay resume outside user gesture
+      });
   }
 }
 
@@ -74,11 +164,16 @@ export interface UiFeedbackOptions {
   reducedMotion: boolean;
 }
 
-export function triggerUiFeedback(kind: UiFeedbackKind, opts: UiFeedbackOptions): void {
+export function triggerUiFeedback(
+  kind: UiFeedbackKind,
+  opts: UiFeedbackOptions,
+  playSoundFn: (k: UiFeedbackKind) => void = playUiClickSound,
+  hapticFn: (k: UiFeedbackKind) => void = triggerUiHaptic
+): void {
   if (opts.soundEnabled && opts.uiClickSound) {
-    playUiClickSound(kind);
+    playSoundFn(kind);
   }
   if (!opts.reducedMotion && opts.vibrationEnabled && opts.uiHaptics) {
-    triggerUiHaptic(kind);
+    hapticFn(kind);
   }
 }

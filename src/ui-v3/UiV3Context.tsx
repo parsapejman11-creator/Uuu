@@ -8,11 +8,14 @@ import type {
   PeerRole,
   WeaponId,
 } from '../game/rules';
-import type { CrosshairStyle } from '../game/controlLayout';
+import type { CrosshairColorId, CrosshairStyle } from '../game/controlLayout';
 import type { VoiceChannelScope, VoiceChatSnapshot, VoiceMode } from '../game/voiceChat';
 import type { OnlineRoomSummary } from '../components/OnlineModal';
 import type { CosmeticsState } from '../game/cosmetics';
 import type { RedeemRewardId } from '../game/redeem';
+import type { DailyMissionId, DailyMissionsState } from '../ui-v4/dailyMissions';
+import type { ChristmasEventMissionId, ChristmasEventState } from '../game/christmasEvent';
+import type { OfflineGameMode } from '../ui-v4/v105Helpers';
 import type { SkinFxMode, ViewDistanceMode } from '../game/perf';
 import type {
   AppUiVersionId,
@@ -85,8 +88,10 @@ export interface UiV3StateSnapshot {
   hudOpacity: number;
   crosshairSize: number;
   crosshairStyle: CrosshairStyle;
+  crosshairColor: CrosshairColorId;
   showLeanHudButtons: boolean;
   botDifficulty: BotDifficultyPreset;
+  offlineGameMode: OfflineGameMode;
   aimAssistStrength: number;
   autoReloadEnabled: boolean;
   vibrationEnabled: boolean;
@@ -118,6 +123,12 @@ export interface UiV3StateSnapshot {
 
   /** Cosmetics & Redeem */
   cosmeticsState: CosmeticsState;
+
+  /** Daily Missions */
+  dailyMissions: DailyMissionsState;
+
+  /** Hidden Christmas Event Missions & Grand Reward (only surfaced when theme-christmas is active) */
+  christmasEvent: ChristmasEventState;
 }
 
 /**
@@ -148,6 +159,7 @@ export type UiV3Action =
   | { type: 'SET_CONTROLS_STYLE'; style: HudControlsStyle }
   | { type: 'SELECT_MAP'; mapId: MapId }
   | { type: 'TOGGLE_LOADOUT_WEAPON'; weaponId: WeaponId }
+  | { type: 'SET_LOADOUT_SLOT'; slotIndex: 0 | 1 | 2; weaponId: WeaponId }
   | { type: 'RESET_LOADOUT' }
   | { type: 'APPLY_GFX_PRESET'; preset: UiV3GfxPresetName }
   | { type: 'UPDATE_GFX'; partial: Partial<UiV3GfxSnapshot> }
@@ -166,8 +178,10 @@ export type UiV3Action =
   | { type: 'SET_HUD_OPACITY'; value: number }
   | { type: 'SET_CROSSHAIR_SIZE'; value: number }
   | { type: 'SET_CROSSHAIR_STYLE'; style: CrosshairStyle }
+  | { type: 'SET_CROSSHAIR_COLOR'; color: CrosshairColorId }
   | { type: 'SET_SHOW_LEAN_BUTTONS'; enabled: boolean }
   | { type: 'SET_BOT_DIFFICULTY'; difficulty: BotDifficultyPreset }
+  | { type: 'SET_OFFLINE_GAME_MODE'; mode: OfflineGameMode }
   | { type: 'SET_AIM_ASSIST_STRENGTH'; value: number }
   | { type: 'SET_AUTO_RELOAD'; enabled: boolean }
   | { type: 'SET_VIBRATION'; enabled: boolean }
@@ -191,6 +205,11 @@ export type UiV3Action =
   | { type: 'RESET_ALL_SETTINGS' }
   | { type: 'UNLOCK_REDEEM_REWARD'; rewardId: RedeemRewardId }
   | { type: 'EQUIP_REDEEM_REWARD'; rewardId: RedeemRewardId }
+  | { type: 'CLAIM_DAILY_MISSION'; missionId: DailyMissionId }
+  | { type: 'CLAIM_CHRISTMAS_EVENT_MISSION'; missionId: ChristmasEventMissionId }
+  | { type: 'CLAIM_CHRISTMAS_GRAND_REWARD'; adminPreview?: boolean }
+  | { type: 'EQUIP_SAKURA_M249' }
+  | { type: 'PLAY_SAKURA_ANIME_SFX'; context: 'select' | 'equip' | 'reload' }
   | { type: 'FEEDBACK'; kind: 'tap' | 'toggle' | 'confirm' | 'cancel' }
   | { type: 'PLAY_REDEEM_SFX'; sfx: string; arg?: unknown };
 

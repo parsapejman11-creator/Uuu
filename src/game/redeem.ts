@@ -183,12 +183,36 @@ const STATIC_FALLBACK_ENTRIES: ReadonlyArray<{
     digestHex: 'bd0f84f17c52da7fdc5414fbf6c7b8b3e22d61d1cd68e0411714f6c6153ba4c7',
   },
   {
+    rewardId: LEGENDARY_AK47_ID,
+    digestHex: '35b36438983ad01f2fce3c1c2205f06024046cd7b1d3fab365b1aea7e285854f',
+  },
+  {
+    rewardId: LEGENDARY_AK47_ID,
+    digestHex: '029cb7e0c783fa86fd76bcf7bd25845528a8c100f7fad643c2cadd2a0a486d1f',
+  },
+  {
     rewardId: LEGENDARY_SNIPER_ID,
     digestHex: 'ec9eddc39e740b47a3933e590cd5b855cc5464f79e723977d704688b3ff985a9',
   },
   {
+    rewardId: LEGENDARY_SNIPER_ID,
+    digestHex: 'c027a996f3e8531af32b62543e61f51b6df3ddc900d94698005a836b7dd321a3',
+  },
+  {
+    rewardId: LEGENDARY_SNIPER_ID,
+    digestHex: 'fc24c76e6cbf812da5db0c519a930350e831f579cb43606f19be56f0694bc21f',
+  },
+  {
     rewardId: MYTHIC_M249_ID,
     digestHex: 'd03e5e140df2c94fb9caa0f2c0550c52e0dd728db81c2958c322538f235683ab',
+  },
+  {
+    rewardId: MYTHIC_M249_ID,
+    digestHex: '07ed5199a3f5d01acadd73f759d0969bfc636d8c8164d0a37db16b564c4aa4cf',
+  },
+  {
+    rewardId: MYTHIC_M249_ID,
+    digestHex: '9dc673d3e5d40ae0b58c2c95a5f18678926b15a24480304300abdb06290ccdbd',
   },
   {
     rewardId: MYTHIC_SHOTGUN_ID,
@@ -199,6 +223,14 @@ const STATIC_FALLBACK_ENTRIES: ReadonlyArray<{
     digestHex: '713374afa878c773dedcd66536b7e6454cefc4f73ef1c925e09c8fb9f60a5c28',
   },
   {
+    rewardId: MYTHIC_SHOTGUN_ID,
+    digestHex: '3c876a30255776d48425f89620b739689ff0c3fe5a2d02582f4795c50dc188f8',
+  },
+  {
+    rewardId: MYTHIC_SHOTGUN_ID,
+    digestHex: '0318b987250b3430cc09b0a1fa59e67eb5e069c1c4db1900f2d7e6cceee6b97a',
+  },
+  {
     rewardId: LEGENDARY_KATANA_ID,
     digestHex: 'e3ea0a262d65db5ba0e30400b4c78680a694c6ad3b5f56fd5644b14effdec4b2',
   },
@@ -207,12 +239,28 @@ const STATIC_FALLBACK_ENTRIES: ReadonlyArray<{
     digestHex: '8366f187b76e5a0a44046004497fbaf19070b73d1610447611c9b3047287f45f',
   },
   {
+    rewardId: LEGENDARY_KATANA_ID,
+    digestHex: 'e70745fa414e2aea310dbb2d8efc0a2c7cb6d4e664262679c9d0c0c08fd2ff7d',
+  },
+  {
+    rewardId: LEGENDARY_KATANA_ID,
+    digestHex: '8049e42aa7f147d7d367a4b5faddf4db787e06e561942fb791b5edbf4846281a',
+  },
+  {
     rewardId: LEGENDARY_RPG_ID,
     digestHex: '9ea270e4a6f3bd4d5c22f2338afc897951931af2029a61cb0d6a482a4ca9acdb',
   },
   {
     rewardId: LEGENDARY_RPG_ID,
     digestHex: 'a44bfbd8032b1a8c305feba7858f1b7d40c2073c03164d6f72a3cf109a05a4bd',
+  },
+  {
+    rewardId: LEGENDARY_RPG_ID,
+    digestHex: '883252737cb637003067bb2b9365eed8cb90e8ec285cb2fc90361390750bea2e',
+  },
+  {
+    rewardId: LEGENDARY_RPG_ID,
+    digestHex: '27574327c8aab14d738fdcd5148feee761cdbc0ac90ee736cfcfd2cd73da9eb3',
   },
 ]);
 const CLIENT_FAILURE_DELAY_MS = 380;

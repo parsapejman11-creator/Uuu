@@ -57,7 +57,7 @@ export function resolveHudV3ControlsStyle(input: {
   uiVersion: ActiveAppUiVersionId;
   controlsStyle: HudControlsStyle;
 }): HudControlsStyle {
-  if (input.uiVersion === 'legacy') return 'classic';
+  if (input.uiVersion === 'legacy' || input.uiVersion === 'v4') return 'classic';
   return input.controlsStyle === 'classic' ? 'classic' : 'glass';
 }
 

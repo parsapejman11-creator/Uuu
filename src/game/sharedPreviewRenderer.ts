@@ -145,6 +145,21 @@ let loopFrameId: number | null = null;
 let loopIsTimeout = false;
 let idleDisposeTimer: ReturnType<typeof setTimeout> | null = null;
 let visListenerAttached = false;
+let sharedContextLost = false;
+
+function handlePreviewContextLost(e: Event): void {
+  e.preventDefault();
+  sharedContextLost = true;
+  cancelLoop();
+}
+
+function handlePreviewContextRestored(): void {
+  sharedContextLost = false;
+  if (activeClient && activeClient.isVisible && (typeof document === 'undefined' || !document.hidden)) {
+    activeClient.lastTime = performance.now();
+    scheduleNextTick();
+  }
+}
 
 function cancelLoop(): void {
   if (loopFrameId !== null) {
@@ -181,6 +196,9 @@ function ensureSharedRenderer(): THREE.WebGLRenderer | null {
     renderer.domElement.style.width = '100%';
     renderer.domElement.style.height = '100%';
     renderer.domElement.style.display = 'block';
+    sharedContextLost = false;
+    renderer.domElement.addEventListener('webglcontextlost', handlePreviewContextLost, false);
+    renderer.domElement.addEventListener('webglcontextrestored', handlePreviewContextRestored, false);
     sharedRenderer = renderer;
     // Software WebGL (e.g., SwiftShader) takes ~3s to compile Three.js's hidden PMREM + CubeUV PBR shaders.
     // Keep 3-point scene lights active everywhere; enable studio IBL env texture only on hardware GPUs.
@@ -228,17 +246,23 @@ function runPreviewTick(): void {
   loopIsTimeout = false;
   const client = activeClient;
   const renderer = sharedRenderer;
-  if (!client || !renderer) return;
+  if (!client || !renderer || sharedContextLost) return;
   if (!client.isVisible || (typeof document !== 'undefined' && document.hidden)) return;
 
   const now = performance.now();
-  const dt = Math.min(0.06, Math.max(0.004, (now - client.lastTime) / 1000));
+  const dt = Math.min(0.05, Math.max(0.004, (now - client.lastTime) / 1000));
   client.lastTime = now;
   client.elapsed += dt;
 
-  client.onFrame(dt, client.elapsed);
-  renderer.toneMappingExposure = client.toneMappingExposure;
-  renderer.render(client.scene, client.camera);
+  try {
+    client.onFrame(dt, client.elapsed);
+    renderer.toneMappingExposure = client.toneMappingExposure;
+    renderer.render(client.scene, client.camera);
+  } catch {
+    // Gracefully pause loop if GPU/WebGL context becomes unavailable on mobile
+    sharedContextLost = true;
+    return;
+  }
   scheduleNextTick();
 }
 
@@ -415,12 +439,15 @@ export function disposeSharedPreviewRenderer(): void {
   }
   if (sharedRenderer) {
     try {
+      sharedRenderer.domElement.removeEventListener('webglcontextlost', handlePreviewContextLost, false);
+      sharedRenderer.domElement.removeEventListener('webglcontextrestored', handlePreviewContextRestored, false);
       sharedRenderer.dispose();
       sharedRenderer.forceContextLoss();
     } catch {
       // ignore
     }
     sharedRenderer = null;
+    sharedContextLost = false;
   }
 }
 

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState, useCallback, useMemo, Suspense } from 'react';
+import React, { useEffect, useRef, useState, useCallback, useMemo, Suspense, useSyncExternalStore } from 'react';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
@@ -41,7 +41,6 @@ import {
   triggerSlide,
   cancelSlide,
   stepSlideState,
-  computeMatchSummaryStats,
   computeAccuracyPercent,
   getEnabledWeaponIndices,
   computeBotParameters,
@@ -84,7 +83,6 @@ import {
   getCurrentOriginShareBaseUrl,
   classifyPingQuality,
   sortScoreboardPlayers,
-  resolveMapVoteWinner,
   HostMatchSettings,
   DEFAULT_HOST_MATCH_SETTINGS,
   TeamTacticalPing,
@@ -102,8 +100,19 @@ import {
   shouldAutoStartQuickTutorial,
 } from './game/rules';
 import {
+  createChristmasMapDecor3d,
+  type ChristmasMapDecorHandle,
+  type ChristmasTintedMaterialSpec,
+} from './game/christmasMapDecor3d';
+import { createChristmasGameplayFx3d } from './game/christmasGameplayFx3d';
+import {
+  getUiV4AdminThemeState,
+  subscribeUiV4AdminTheme,
+} from './ui-v4/adminTheme';
+import {
   CustomControlsLayout,
   CONTROL_SLOT_META,
+  CrosshairColorId,
   CrosshairStyle,
   getDefaultControlLayout,
   loadSavedControlLayout,
@@ -118,6 +127,10 @@ import {
   saveCrosshairSize,
   loadCrosshairStyle,
   saveCrosshairStyle,
+  hasSavedCrosshairColor,
+  loadCrosshairColor,
+  saveCrosshairColor,
+  resolveEffectiveCrosshairColor,
   loadShowPingHud,
   saveShowPingHud,
   clampFootstepVolume,
@@ -212,15 +225,29 @@ import {
   CLIENT_SYNC_INTERVAL_SEC,
   CLIENT_SYNC_INTERVAL_LOW_DATA_SEC,
   computeSmoothedRemoteTransform,
+  computeProjectedPingStateKey,
 } from './game/perf';
+import {
+  beginEmoteTransition,
+  cancelEmoteTransition,
+  canEnterAds,
+  computeTargetFovForView,
+  resetViewOnDeath,
+  resetViewOnMatchOver,
+  resetViewOnWeaponSwitch,
+  resolvePlayerView,
+  resolveRemoteEmoteDisplay,
+} from './game/viewState';
 import {
   getMapAdBillboards,
   resolveSafeLocalAdPath,
   computeBillboardDimensions,
 } from './game/ads.config';
-import { APP_VERSION, BUILD_DATE } from './game/version';
+import { APP_VERSION, BUILD_DATE, APP_CREATOR } from './game/version';
 import { PeerMultiplayerManager, AuthoritativeRoomState } from './game/peerOnline';
 import { SoundEngine } from './game/sound';
+import { disposeSharedPreviewRenderer } from './game/sharedPreviewRenderer';
+import { disposeWeaponSnapshotRenderer } from './game/weaponSlideSnapshots';
 import {
   makeConcreteTexture,
   makeAsphaltTexture,
@@ -240,21 +267,29 @@ import {
   CosmeticCategory,
   CosmeticItem,
   CosmeticsState,
+  EPIC_M249_SAKURA_ID,
+  LEGENDARY_AK47_CHRISTMAS_ID,
   LEGENDARY_AK47_ID,
+  LEGENDARY_KATANA_CHRISTMAS_ID,
   LEGENDARY_KATANA_ID,
   LEGENDARY_RPG_ID,
+  LEGENDARY_SNIPER_CHRISTMAS_ID,
   LEGENDARY_SNIPER_ID,
   MYTHIC_M249_ID,
   MYTHIC_SHOTGUN_ID,
   OnlineSyncedCosmetics,
   SpinOutcome,
+  awardFreeSpins,
   awardMatchWinSpin,
   canClaimDailyFreeSpin,
   claimDailyFreeSpin,
   equipCosmeticItem,
   executeLuckySpin,
   getCosmeticItem,
+  isCandyCaneSovereignKill,
   isEclipseBreacherKill,
+  isFrostbiteKatanaKill,
+  isFrostbiteSovereignKill,
   isInfernoReaperKill,
   isNovaDragonRpgKill,
   isSakuraKatanaKill,
@@ -291,13 +326,35 @@ import {
   buildInfernoReaperAK47,
 } from './game/infernoReaper3d';
 import {
+  CANDY_CANE_MAX_POOLED_PARTICLES,
+  CandyCaneVfxPool,
+  buildCandyCaneSovereignAK47,
+} from './game/candyCaneAk3d';
+import {
   VoidPiercerVfxPool,
   buildVoidPiercerSniper,
 } from './game/voidPiercer3d';
 import {
+  FROSTBITE_FREEZE_PHASE_SEC,
+  FROSTBITE_MAX_POOLED_PARTICLES,
+  FrostbiteAwmVfxPool,
+  buildFrostbiteSovereignAWM,
+} from './game/frostbiteAwm3d';
+import {
   TempestAegisVfxPool,
   buildTempestAegisM249,
 } from './game/tempestAegis3d';
+import { buildSakuraCrimsonM249 } from './game/sakuraM249Skin3d';
+import {
+  type ChristmasEventMetricType,
+  type ChristmasEventState,
+  claimChristmasEventMission,
+  claimChristmasGrandReward,
+  computeChristmasFrostLensOpacity,
+  loadChristmasEventState,
+  recordChristmasEventProgress,
+  saveChristmasEventState,
+} from './game/christmasEvent';
 import {
   EclipseBreacherVfxPool,
   buildEclipseBreacherSpas12,
@@ -306,6 +363,12 @@ import {
   SakuraVfxPool,
   buildSakuraKatana3D,
 } from './game/sakuraKatana3d';
+import {
+  FROSTBITE_KATANA_FREEZE_PHASE_SEC,
+  FROSTBITE_KATANA_MAX_POOLED_PARTICLES,
+  FrostbiteKatanaVfxPool,
+  buildFrostbiteKatana3D,
+} from './game/frostbiteKatana3d';
 import {
   NovaDragonVfxPool,
   buildNovaDragonRpg3D,
@@ -324,8 +387,10 @@ const RedeemCodeSection = lazyWithPreload(() =>
   import('./components/RedeemCodeSection').then((m) => ({ default: m.RedeemCodeSection }))
 );
 import { VoidSniperScope } from './components/VoidSniperScope';
+import { FrostbiteSniperScope } from './components/FrostbiteSniperScope';
 import { EclipseShotgunSight } from './components/EclipseShotgunSight';
 import { TempestLmgSight } from './components/TempestLmgSight';
+import { PostMatchResultOverlay } from './components/PostMatchResultOverlay';
 import {
   createWeaponMaterialLibrary,
   buildUpgradedAK47,
@@ -374,6 +439,7 @@ import { resolveHudV3ControlsStyle, resolveHudV3SurfaceMode } from './ui-v3/hudV
 import { UiV3Provider, type UiV3Action, type UiV3StateSnapshot } from './ui-v3/UiV3Context';
 import {
   detectBackdropFilterSupport,
+  isUiV3PlayActionBlocked,
   loadUiV3Preferences,
   loadV3ControlLayout,
   normalizeActiveUiVersion,
@@ -408,6 +474,42 @@ import {
   RoundIntermissionV3,
   ScoreboardV3,
 } from './ui-v3/MatchOverlaysV3';
+import './ui-v4/ui-v4.css';
+import {
+  claimDailyMissionReward,
+  getOfflineGameModeMeta,
+  loadDailyMissionsState,
+  loadOfflineGameMode,
+  loadV4ControlLayout,
+  recordDailyMissionEvent,
+  replaceUiV4LoadoutSlot,
+  resetV4ControlLayoutStorage,
+  resolveOfflineBotModeProfile,
+  resolveOfflineModeWeaponIndices,
+  resolveUiV4DesertBackdropUrl,
+  saveDailyMissionsState,
+  saveOfflineGameMode,
+  saveV4ControlLayout,
+  selectNearestFfaTarget,
+  type DailyMissionsState,
+  type FfaBotCandidate,
+  type OfflineGameMode,
+} from './ui-v4/uiV4Store';
+import {
+  RoundBarV4,
+  RoundCountdownV4,
+  SpawnProtectionV4,
+  SpectatorBannerV4,
+  ReconnectBannerV4,
+  VoiceSpeakersV4,
+  RotatePromptV4,
+} from './ui-v4/HudV4Overlays';
+const MainMenuV4 = lazyWithPreload(() =>
+  import('./ui-v4/MainMenuV4').then((m) => ({ default: m.MainMenuV4 }))
+);
+const SettingsModalV4 = lazyWithPreload(() =>
+  import('./ui-v4/SettingsModalV4').then((m) => ({ default: m.SettingsModalV4 }))
+);
 import {
   IN_MATCH_SPIN_HINT_FA,
   canOpenSpinWheel,
@@ -518,11 +620,15 @@ interface EngineApi {
   setOgMode: (enabled: boolean) => void;
   playSpinTick: (pitchScale?: number) => void;
   playSpinReveal: (rarity: CosmeticItem['rarity']) => void;
+  playChristmasSpinReveal: () => void;
   playAKShot: () => void;
   playInfernoKill: (headshot: boolean) => void;
   playVoidShot: () => void;
   playVoidKill: (headshot: boolean) => void;
   playVoidScopeToggle: (entering: boolean) => void;
+  playFrostbiteShot: () => void;
+  playFrostbiteKill: (headshot: boolean) => void;
+  playFrostbiteScopeToggle: (entering: boolean) => void;
   playTempestShot: (heat01: number) => void;
   playTempestKill: (headshot: boolean) => void;
   playTempestReloadPhase: (phase: 'open' | 'swap' | 'close' | 'charge') => void;
@@ -536,9 +642,15 @@ interface EngineApi {
   playEclipseEmote: () => void;
   playSakuraSlash: () => void;
   playSakuraKill: (headshot: boolean) => void;
+  playFrostbiteKatanaEquip: () => void;
+  playFrostbiteKatanaSlash: (isHit?: boolean) => void;
+  playFrostbiteKatanaKill: (headshot: boolean) => void;
   playNovaRpgLaunch: () => void;
   playNovaRpgExplosion: () => void;
   playNovaRpgKill: (headshot: boolean) => void;
+  syncChristmasMenuMusic: (shouldPlay: boolean) => void;
+  playSakuraAnimeChime: (context: 'select' | 'equip' | 'reload') => void;
+  isChristmasMenuMusicPlaying: () => boolean;
 }
 
 interface GfxState {
@@ -570,6 +682,8 @@ export default function App() {
   const infernoEdgeFlashTimerRef = useRef<number | null>(null);
   const [voidEdgeFlash, setVoidEdgeFlash] = useState<'none' | 'normal' | 'headshot'>('none');
   const voidEdgeFlashTimerRef = useRef<number | null>(null);
+  const [frostbiteEdgeFlash, setFrostbiteEdgeFlash] = useState<'none' | 'normal' | 'headshot'>('none');
+  const frostbiteEdgeFlashTimerRef = useRef<number | null>(null);
   const [mythicEdgeFlash, setMythicEdgeFlash] = useState<'none' | 'normal' | 'headshot'>('none');
   const mythicEdgeFlashTimerRef = useRef<number | null>(null);
   const [eclipseEdgeFlash, setEclipseEdgeFlash] = useState<'none' | 'normal' | 'headshot'>('none');
@@ -651,7 +765,7 @@ export default function App() {
     preset: loadSavedGfxPreset() as GfxPresetName,
     resScale: 1.0,
     shadowMode: 'soft',
-    targetFps: 0,
+    targetFps: 60,
     bodycamFx: true,
     flashlightOn: true,
     vibrance: 1.42,
@@ -698,6 +812,11 @@ export default function App() {
   const [reconnectTickNow, setReconnectTickNow] = useState<number>(() => Date.now());
   const [crosshairSize, setCrosshairSize] = useState<number>(() => loadCrosshairSize());
   const [crosshairStyle, setCrosshairStyle] = useState<CrosshairStyle>(() => loadCrosshairStyle());
+  const [crosshairColor, setCrosshairColor] = useState<CrosshairColorId>(() => loadCrosshairColor());
+  const hasExplicitCrosshairColorRef = useRef<boolean>(hasSavedCrosshairColor());
+  const [offlineGameMode, setOfflineGameMode] = useState<OfflineGameMode>(() => loadOfflineGameMode());
+  const offlineGameModeRef = useRef<OfflineGameMode>(offlineGameMode);
+  offlineGameModeRef.current = offlineGameMode;
   const [touchMoreOpen, setTouchMoreOpen] = useState<boolean>(false);
   const [uiV3Prefs, setUiV3Prefs] = useState<UiV3Preferences>(() => loadUiV3Preferences());
   const [autoTransparencyOverridden, setAutoTransparencyOverridden] = useState<boolean>(false);
@@ -731,6 +850,30 @@ export default function App() {
   const [activeMatchEquipped, setActiveMatchEquipped] = useState<CosmeticsState['equipped'] | null>(null);
   const activeMatchEquippedRef = useRef<CosmeticsState['equipped'] | null>(null);
   const [deferredSkinNoticeFa, setDeferredSkinNoticeFa] = useState<string | null>(null);
+  const [dailyMissionsState, setDailyMissionsState] = useState<DailyMissionsState>(() =>
+    loadDailyMissionsState()
+  );
+  const dailyMissionsStateRef = useRef<DailyMissionsState>(dailyMissionsState);
+  dailyMissionsStateRef.current = dailyMissionsState;
+  const [christmasEventState, setChristmasEventState] = useState<ChristmasEventState>(() =>
+    loadChristmasEventState()
+  );
+  const christmasEventStateRef = useRef<ChristmasEventState>(christmasEventState);
+  christmasEventStateRef.current = christmasEventState;
+  const adminThemeSnapshot = useSyncExternalStore(
+    subscribeUiV4AdminTheme,
+    getUiV4AdminThemeState
+  );
+  const isChristmasThemeActive =
+    adminThemeSnapshot.unlocked && adminThemeSnapshot.theme === 'christmas';
+  const [isTabHiddenForMusic, setIsTabHiddenForMusic] = useState<boolean>(
+    () => typeof document !== 'undefined' && document.hidden
+  );
+  const onlineMissionPrevRoomRef = useRef<{ code: string; headshots: number }>({
+    code: '',
+    headshots: 0,
+  });
+  const lastAwardedMissionRoundKeyRef = useRef<string>('');
   const getGameplayEquipped = () =>
     resolveActiveMatchCosmetics(
       cosmeticsStateRef.current.equipped,
@@ -746,6 +889,7 @@ export default function App() {
       ? 'legacy'
       : normalizeActiveUiVersion(loadUiV3Preferences().uiMode);
     if (initialUi === 'v3') return loadV3ControlLayout('standard');
+    if (initialUi === 'v4') return loadV4ControlLayout('standard');
     return loadSavedControlLayout('standard');
   });
   const [touchSetting, setTouchSetting] = useState<'auto' | 'on' | 'off'>('auto');
@@ -921,6 +1065,11 @@ export default function App() {
     setFootstepVolumeState(0.55);
     setCrosshairSize(1.0);
     setCrosshairStyle('cross');
+    setCrosshairColor('white');
+    hasExplicitCrosshairColorRef.current = false;
+    setOfflineGameMode('tdm');
+    offlineGameModeRef.current = 'tdm';
+    saveOfflineGameMode('tdm');
     setAimAssistStrength(70);
     setSlideAlphaEnabled(true);
     setVibrationEnabled(true);
@@ -952,6 +1101,7 @@ export default function App() {
     engineApiRef.current?.applyPreset(DEFAULT_GFX_PRESET);
     engineApiRef.current?.setLoadout(DEFAULT_LOADOUT);
     resetV3ControlLayoutStorage();
+    resetV4ControlLayoutStorage();
     setAutoTransparencyOverridden(false);
     setUiV3Prefs((prev) =>
       saveUiV3Preferences({
@@ -974,6 +1124,18 @@ export default function App() {
   const handleChangeCrosshairStyle = useCallback((style: CrosshairStyle) => {
     setCrosshairStyle(style);
     saveCrosshairStyle(style);
+  }, []);
+
+  const handleChangeCrosshairColor = useCallback((color: CrosshairColorId) => {
+    hasExplicitCrosshairColorRef.current = true;
+    setCrosshairColor(color);
+    saveCrosshairColor(color);
+  }, []);
+
+  const handleChangeOfflineGameMode = useCallback((mode: OfflineGameMode) => {
+    offlineGameModeRef.current = mode;
+    setOfflineGameMode(mode);
+    saveOfflineGameMode(mode);
   }, []);
 
   // Only tick a 1-second countdown timer while at least one player in the room is reconnecting (zero idle cost)
@@ -1069,7 +1231,7 @@ export default function App() {
     document.documentElement.dataset.ogMode = isOgMode ? '1' : '0';
     document.documentElement.dataset.reducedMotion = reducedMotion ? '1' : '0';
     document.documentElement.dataset.hudMinimal =
-      effectiveUiVersion === 'v3' && uiV3Prefs.minimalHud ? '1' : '0';
+      (effectiveUiVersion === 'v3' || effectiveUiVersion === 'v4') && uiV3Prefs.minimalHud ? '1' : '0';
     document.documentElement.dataset.hudSurface = hudSurfaceMode;
     document.documentElement.dataset.controlsStyle = resolvedControlsStyle;
   }, [
@@ -1094,6 +1256,8 @@ export default function App() {
   useEffect(() => {
     if (effectiveUiVersion === 'v3') {
       setCustomControlLayout(loadV3ControlLayout(hudLayout));
+    } else if (effectiveUiVersion === 'v4') {
+      setCustomControlLayout(loadV4ControlLayout(hudLayout));
     } else {
       setCustomControlLayout(loadSavedControlLayout(hudLayout));
     }
@@ -1112,11 +1276,20 @@ export default function App() {
             () => import('./ui-v3/CosmeticsHubV3').then((m) => m.preloadCosmeticsV3Defaults()),
             () => import('./ui-v3/SettingsModalV3').then((m) => m.preloadSettingsV3Deps()),
           ]
-        : [
-            () => CosmeticsHubModal.preload(),
-            () => OnlineModal.preload(),
-            () => import('./components/CosmeticsHubModal').then((m) => m.preloadCosmeticsHubDefaults()),
-          ]),
+        : effectiveUiVersion === 'v4'
+          ? [
+              () => MainMenuV4.preload(),
+              () => SettingsModalV4.preload(),
+              () => import('./ui-v4/SettingsModalV4').then((m) => m.preloadSettingsV4Deps()),
+              () => CosmeticsHubModal.preload(),
+              () => OnlineModal.preload(),
+              () => import('./components/CosmeticsHubModal').then((m) => m.preloadCosmeticsHubDefaults()),
+            ]
+          : [
+              () => CosmeticsHubModal.preload(),
+              () => OnlineModal.preload(),
+              () => import('./components/CosmeticsHubModal').then((m) => m.preloadCosmeticsHubDefaults()),
+            ]),
       () => TrainingModal.preload(),
       () => ControlsLayoutEditor.preload(),
       () => RedeemCodeSection.preload(),
@@ -1242,6 +1415,8 @@ export default function App() {
       setCustomControlLayout(presetLayout);
       if (effectiveUiVersion === 'v3') {
         saveV3ControlLayout(presetLayout);
+      } else if (effectiveUiVersion === 'v4') {
+        saveV4ControlLayout(presetLayout);
       } else {
         saveControlLayout(presetLayout);
       }
@@ -1254,6 +1429,8 @@ export default function App() {
       setCustomControlLayout(nextLayout);
       if (effectiveUiVersion === 'v3') {
         saveV3ControlLayout(nextLayout);
+      } else if (effectiveUiVersion === 'v4') {
+        saveV4ControlLayout(nextLayout);
       } else {
         saveControlLayout(nextLayout);
       }
@@ -1266,6 +1443,8 @@ export default function App() {
     (defaultLayout?: CustomControlsLayout) => {
       if (effectiveUiVersion === 'v3') {
         resetV3ControlLayoutStorage();
+      } else if (effectiveUiVersion === 'v4') {
+        resetV4ControlLayoutStorage();
       } else {
         resetControlLayoutStorage();
       }
@@ -1410,6 +1589,59 @@ export default function App() {
     showLayoutEditor,
   ]);
 
+  // A2: Deferred static desert dunes WebP backdrop ONLY for UI 4 menus (NEVER gameplay HUD)
+  useEffect(() => {
+    const rootStyle = document.documentElement.style;
+    const isPlayingHudOnly =
+      screenState === 'playing' &&
+      !showTrainingModal &&
+      !showSettingsModal &&
+      !showOnlineModal &&
+      !showSpinModal &&
+      !showSkinsModal &&
+      !showOgIntro &&
+      !showLayoutEditor;
+
+    if (effectiveUiVersion !== 'v4' || isPlayingHudOnly) {
+      rootStyle.setProperty('--uiv4-desert-bg-image', 'none');
+      return;
+    }
+
+    const bgUrl = resolveUiV4DesertBackdropUrl({
+      isPlayingHudOnly: false,
+      gfxPreset: gfxState.preset,
+      batterySaver,
+      viewportWidth: typeof window !== 'undefined' ? window.innerWidth : 1280,
+    });
+    if (!bgUrl) {
+      rootStyle.setProperty('--uiv4-desert-bg-image', 'none');
+      return;
+    }
+
+    let cancelled = false;
+    const rafId = window.requestAnimationFrame(() => {
+      if (!cancelled) {
+        rootStyle.setProperty('--uiv4-desert-bg-image', `url("${bgUrl}")`);
+      }
+    });
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(rafId);
+    };
+  }, [
+    effectiveUiVersion,
+    screenState,
+    gfxState.preset,
+    batterySaver,
+    showTrainingModal,
+    showSettingsModal,
+    showOnlineModal,
+    showSpinModal,
+    showSkinsModal,
+    showOgIntro,
+    showLayoutEditor,
+  ]);
+
   useEffect(() => {
     pingMsRef.current = pingMs;
   }, [pingMs]);
@@ -1443,11 +1675,18 @@ export default function App() {
     const chItem = ogFeatures.skinsAndCollection
       ? getCosmeticItem(activeEquipped.crosshair_color)
       : null;
-    document.documentElement.style.setProperty('--crosshair-color', chItem?.colorHex || 'rgba(248, 250, 252, 0.94)');
+    document.documentElement.style.setProperty(
+      '--crosshair-color',
+      resolveEffectiveCrosshairColor({
+        selectedColor: crosshairColor,
+        hasExplicitCustomColor: hasExplicitCrosshairColorRef.current,
+        cosmeticColorHex: chItem?.colorHex ?? null,
+      })
+    );
     engineApiRef.current?.setLocalCosmetics(
       ogFeatures.skinsAndCollection ? toOnlineSyncedCosmetics(activeEquipped) : {}
     );
-  }, [cosmeticsState, activeMatchEquipped, screenState, ogFeatures.skinsAndCollection]);
+  }, [cosmeticsState, activeMatchEquipped, screenState, ogFeatures.skinsAndCollection, crosshairColor]);
 
   const showSpinToast = (msg: string) => {
     setSpinRewardToast(msg);
@@ -1492,6 +1731,22 @@ export default function App() {
     }, isHeadshot ? 580 : 420);
   };
 
+  const triggerFrostbiteEdgeFlashRef = useRef<(isHeadshot: boolean) => void>(() => {});
+  triggerFrostbiteEdgeFlashRef.current = (isHeadshot: boolean) => {
+    if (reducedMotionRef.current) return;
+    setFrostbiteEdgeFlash('none');
+    window.requestAnimationFrame(() => {
+      setFrostbiteEdgeFlash(isHeadshot ? 'headshot' : 'normal');
+    });
+    if (frostbiteEdgeFlashTimerRef.current !== null) {
+      window.clearTimeout(frostbiteEdgeFlashTimerRef.current);
+    }
+    frostbiteEdgeFlashTimerRef.current = window.setTimeout(() => {
+      setFrostbiteEdgeFlash('none');
+      frostbiteEdgeFlashTimerRef.current = null;
+    }, isHeadshot ? 560 : 420);
+  };
+
   const triggerMythicEdgeFlashRef = useRef<(isHeadshot: boolean) => void>(() => {});
   triggerMythicEdgeFlashRef.current = (isHeadshot: boolean) => {
     if (reducedMotionRef.current) return;
@@ -1524,8 +1779,110 @@ export default function App() {
     }, isHeadshot ? 620 : 450);
   };
 
-  const grantKillSpinProgressRef = useRef<(killsDelta?: number) => void>(() => {});
-  grantKillSpinProgressRef.current = (killsDelta = 1) => {
+  const recordDailyMissionProgress = useCallback(
+    (type: 'offline_kill' | 'headshot' | 'online_round_win', amount = 1) => {
+      const res = recordDailyMissionEvent(dailyMissionsStateRef.current, { type, amount });
+      if (!res.changed) return;
+      dailyMissionsStateRef.current = res.state;
+      saveDailyMissionsState(res.state);
+      setDailyMissionsState(res.state);
+    },
+    []
+  );
+
+  const recordChristmasProgress = useCallback(
+    (metric: ChristmasEventMetricType, amount = 1) => {
+      const adminState = getUiV4AdminThemeState();
+      if (!adminState.unlocked || adminState.theme !== 'christmas') return;
+      const res = recordChristmasEventProgress(christmasEventStateRef.current, metric, amount);
+      if (!res.changed) return;
+      christmasEventStateRef.current = res.state;
+      saveChristmasEventState(res.state);
+      setChristmasEventState(res.state);
+    },
+    []
+  );
+  const recordChristmasProgressRef = useRef(recordChristmasProgress);
+  recordChristmasProgressRef.current = recordChristmasProgress;
+
+  // Pause Christmas Music Box immediately when tab goes hidden
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const onVis = () => setIsTabHiddenForMusic(document.hidden);
+    document.addEventListener('visibilitychange', onVis);
+    return () => document.removeEventListener('visibilitychange', onVis);
+  }, []);
+
+  // Gentle Web Audio Christmas Music Box — loops ONLY on Main Menu while theme-christmas & sound are active
+  useEffect(() => {
+    const shouldPlay =
+      bootProgress.ready &&
+      screenState === 'title' &&
+      soundEnabled &&
+      isChristmasThemeActive &&
+      !isTabHiddenForMusic;
+
+    engineApiRef.current?.syncChristmasMenuMusic(shouldPlay);
+    if (!shouldPlay) return;
+
+    const unlockAndResumeMusic = () => {
+      engineApiRef.current?.syncChristmasMenuMusic(true);
+    };
+    window.addEventListener('pointerdown', unlockAndResumeMusic, { passive: true });
+    window.addEventListener('keydown', unlockAndResumeMusic, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlockAndResumeMusic);
+      window.removeEventListener('keydown', unlockAndResumeMusic);
+    };
+  }, [bootProgress.ready, screenState, soundEnabled, isChristmasThemeActive, isTabHiddenForMusic]);
+
+  useEffect(() => {
+    if (!onlineRoom) {
+      onlineMissionPrevRoomRef.current = { code: '', headshots: 0 };
+      lastAwardedMissionRoundKeyRef.current = '';
+      return;
+    }
+    const myPlayer = onlineRoom.players.find((p) => p.id === localOnlinePlayerId);
+    if (!myPlayer) return;
+
+    const curHeadshots = Math.max(0, Math.floor(myPlayer.headshots ?? 0));
+    if (onlineMissionPrevRoomRef.current.code !== onlineRoom.code) {
+      onlineMissionPrevRoomRef.current = { code: onlineRoom.code, headshots: curHeadshots };
+    } else if (curHeadshots > onlineMissionPrevRoomRef.current.headshots) {
+      const delta = curHeadshots - onlineMissionPrevRoomRef.current.headshots;
+      onlineMissionPrevRoomRef.current.headshots = curHeadshots;
+      recordDailyMissionProgress('headshot', delta);
+      recordChristmasProgress('headshot', delta);
+    }
+
+    const myTeam = myPlayer.team;
+    const roomPhase = onlineRoom.roundPhase || 'playing';
+    const wonCurrentRound =
+      myTeam &&
+      ((roomPhase === 'intermission' && onlineRoom.roundWinnerTeam === myTeam) ||
+        (roomPhase === 'match_over' &&
+          (onlineRoom.roundWinnerTeam === myTeam || onlineRoom.matchWinnerTeam === myTeam)));
+    if (wonCurrentRound) {
+      const roundKey = `${onlineRoom.code}:${onlineRoom.currentRound ?? 0}:${onlineRoom.alphaScore ?? 0}-${onlineRoom.bravoScore ?? 0}`;
+      if (lastAwardedMissionRoundKeyRef.current !== roundKey) {
+        lastAwardedMissionRoundKeyRef.current = roundKey;
+        recordDailyMissionProgress('online_round_win', 1);
+        recordChristmasProgress('match_win', 1);
+      }
+    }
+  }, [onlineRoom, localOnlinePlayerId, recordDailyMissionProgress, recordChristmasProgress]);
+
+  const grantKillSpinProgressRef = useRef<
+    (killsDelta?: number, missionMeta?: { offlineCampaign?: boolean; isHeadshot?: boolean }) => void
+  >(() => {});
+  grantKillSpinProgressRef.current = (killsDelta = 1, missionMeta) => {
+    if (missionMeta?.offlineCampaign) {
+      recordDailyMissionProgress('offline_kill', killsDelta);
+    }
+    if (missionMeta?.isHeadshot) {
+      recordDailyMissionProgress('headshot', 1);
+      recordChristmasProgress('headshot', 1);
+    }
     if (isOgModeRef.current && !ogFeaturesRef.current.spinSystem) return;
     const res = recordKillsForSpinReward(cosmeticsStateRef.current, killsDelta);
     cosmeticsStateRef.current = res.state;
@@ -1538,6 +1895,7 @@ export default function App() {
 
   const grantMatchWinSpinRef = useRef<() => void>(() => {});
   grantMatchWinSpinRef.current = () => {
+    recordChristmasProgress('match_win', 1);
     if (isOgModeRef.current && !ogFeaturesRef.current.spinSystem) return;
     const res = awardMatchWinSpin(cosmeticsStateRef.current);
     cosmeticsStateRef.current = res.state;
@@ -1569,10 +1927,28 @@ export default function App() {
 
   const handleEquipCosmetic = useCallback((category: CosmeticCategory, itemId: string | null) => {
     const prevSavedEquipped = cosmeticsStateRef.current.equipped;
-    const next = equipCosmeticItem(cosmeticsStateRef.current, category, itemId);
+    let baseState = cosmeticsStateRef.current;
+    if (
+      (itemId === LEGENDARY_AK47_CHRISTMAS_ID ||
+        itemId === LEGENDARY_SNIPER_CHRISTMAS_ID ||
+        itemId === LEGENDARY_KATANA_CHRISTMAS_ID ||
+        itemId === EPIC_M249_SAKURA_ID) &&
+      !baseState.ownedIds.includes(itemId)
+    ) {
+      const adminTheme = getUiV4AdminThemeState();
+      if (adminTheme.unlocked || adminTheme.theme === 'christmas') {
+        baseState = unlockCosmeticItem(baseState, itemId).state;
+      }
+    }
+    const next = equipCosmeticItem(baseState, category, itemId);
     cosmeticsStateRef.current = next;
     saveCosmeticsState(next);
     setCosmeticsState(next);
+    if (itemId === EPIC_M249_SAKURA_ID) {
+      engineApiRef.current?.playSakuraAnimeChime('equip');
+    } else if (itemId === LEGENDARY_KATANA_CHRISTMAS_ID) {
+      engineApiRef.current?.playFrostbiteKatanaEquip();
+    }
     const outcome = computeCosmeticSelectionOutcome({
       screenState: screenStateRef.current,
       prevSavedEquipped,
@@ -1627,11 +2003,16 @@ export default function App() {
     () => ({
       onPlayTick: (pitchScale?: number) => engineApiRef.current?.playSpinTick(pitchScale),
       onPlayReveal: (rarity: CosmeticItem['rarity']) => engineApiRef.current?.playSpinReveal(rarity),
+      onPlayChristmasReveal: () => engineApiRef.current?.playChristmasSpinReveal(),
       onPlayFireSound: () => engineApiRef.current?.playAKShot(),
       onPlayInfernoKillSound: (hs: boolean) => engineApiRef.current?.playInfernoKill(hs),
       onPlayVoidShotSound: () => engineApiRef.current?.playVoidShot(),
       onPlayVoidKillSound: (hs: boolean) => engineApiRef.current?.playVoidKill(hs),
       onPlayVoidScopeSound: (entering: boolean) => engineApiRef.current?.playVoidScopeToggle(entering),
+      onPlayFrostbiteShotSound: () => engineApiRef.current?.playFrostbiteShot(),
+      onPlayFrostbiteKillSound: (hs: boolean) => engineApiRef.current?.playFrostbiteKill(hs),
+      onPlayFrostbiteScopeSound: (entering: boolean) =>
+        engineApiRef.current?.playFrostbiteScopeToggle(entering),
       onPlayTempestShotSound: (heat01: number) => engineApiRef.current?.playTempestShot(heat01),
       onPlayTempestKillSound: (hs: boolean) => engineApiRef.current?.playTempestKill(hs),
       onPlayTempestReloadPhaseSound: (phase: 'open' | 'swap' | 'close' | 'charge') =>
@@ -1648,9 +2029,16 @@ export default function App() {
       onPlayEclipseEmoteSound: () => engineApiRef.current?.playEclipseEmote(),
       onPlaySakuraSlashSound: () => engineApiRef.current?.playSakuraSlash(),
       onPlaySakuraKillSound: (hs: boolean) => engineApiRef.current?.playSakuraKill(hs),
+      onPlayFrostbiteKatanaEquipSound: () => engineApiRef.current?.playFrostbiteKatanaEquip(),
+      onPlayFrostbiteKatanaSlashSound: (isHit?: boolean) =>
+        engineApiRef.current?.playFrostbiteKatanaSlash(isHit),
+      onPlayFrostbiteKatanaKillSound: (hs: boolean) =>
+        engineApiRef.current?.playFrostbiteKatanaKill(hs),
       onPlayNovaRpgLaunchSound: () => engineApiRef.current?.playNovaRpgLaunch(),
       onPlayNovaRpgExplosionSound: () => engineApiRef.current?.playNovaRpgExplosion(),
       onPlayNovaRpgKillSound: (hs: boolean) => engineApiRef.current?.playNovaRpgKill(hs),
+      onPlaySakuraAnimeSound: (ctx: 'select' | 'equip' | 'reload') =>
+        engineApiRef.current?.playSakuraAnimeChime(ctx),
     }),
     []
   );
@@ -1932,6 +2320,8 @@ export default function App() {
     let dynamicRes = createDynamicResolutionState(1.0);
     let lastEffectiveDpr = -1;
     let lastShadowMapEnabled: boolean | null = null;
+    let lastShadowMapSize = -1;
+    let lastShadowSoft: boolean | null = null;
     let lastAutoStepDownNoticeMs = -100000;
     let lastKnownMaterialCount = 0;
     let baseMapFogDensity = 0.015;
@@ -1942,7 +2332,7 @@ export default function App() {
       preset: initialSavedPreset,
       resScale: 1.0,
       shadowMode: isSoftwareGl ? 'off' : 'soft',
-      targetFps: 0,
+      targetFps: 60,
       bodycamFx: true,
       flashlightOn: true,
       vibrance: 1.42,
@@ -1956,14 +2346,12 @@ export default function App() {
         gfx.bodycamFx = true;
         gfx.flashlightOn = true;
         gfx.vibrance = 1.6;
-        gfx.targetFps = 0;
       } else if (tierToApply === 'ultramax') {
         gfx.resScale = 1.45;
         gfx.shadowMode = isSoftwareGl ? 'off' : 'ultra';
         gfx.bodycamFx = true;
         gfx.flashlightOn = true;
         gfx.vibrance = 1.52;
-        gfx.targetFps = 0;
       } else if (tierToApply === 'ultra') {
         gfx.resScale = 1.25;
         gfx.shadowMode = isSoftwareGl ? 'off' : 'ultra';
@@ -1984,7 +2372,6 @@ export default function App() {
         gfx.shadowMode = 'off';
         gfx.bodycamFx = false;
         gfx.flashlightOn = false;
-        gfx.targetFps = 0;
       } else if (tierToApply === 'low') {
         gfx.resScale = 0.55;
         gfx.shadowMode = 'off';
@@ -2074,12 +2461,16 @@ export default function App() {
         arenaHalf: activeArenaHalf,
       });
       const shadowEnabledChanged = lastShadowMapEnabled !== cfg.enabled;
+      const shadowConfigChanged =
+        shadowEnabledChanged || lastShadowMapSize !== cfg.mapSize || lastShadowSoft !== cfg.soft;
       lastShadowMapEnabled = cfg.enabled;
+      lastShadowMapSize = cfg.mapSize;
+      lastShadowSoft = cfg.soft;
       renderer.shadowMap.enabled = cfg.enabled;
       renderer.shadowMap.type = cfg.soft ? THREE.PCFSoftShadowMap : THREE.BasicShadowMap;
       dirLight.castShadow = cfg.enabled;
 
-      if (dirLight.shadow.map) {
+      if (dirLight.shadow.map && (!cfg.enabled || shadowConfigChanged)) {
         dirLight.shadow.map.dispose();
         (dirLight.shadow as unknown as { map: null }).map = null;
       }
@@ -2101,7 +2492,7 @@ export default function App() {
           }
         });
       }
-      renderer.shadowMap.needsUpdate = true;
+      renderer.shadowMap.needsUpdate = cfg.enabled;
     }
 
     function applyLightingSettings() {
@@ -2225,7 +2616,75 @@ export default function App() {
     const mapDisposableGeometries: THREE.BufferGeometry[] = [];
     const mapDisposableMaterials: THREE.Material[] = [];
 
+    // Purely visual, static Christmas 3D map overlay (ONLY active when hidden Admin theme === 'christmas')
+    let activeChristmasMapDecor: ChristmasMapDecorHandle | null = null;
+    let activeChristmasFloorMat: THREE.MeshStandardMaterial | null = null;
+    let activeChristmasTintedMats: ChristmasTintedMaterialSpec[] = [];
+    const christmasGameplayFx = createChristmasGameplayFx3d(scene);
+    const _christmasMoveInput = { x: 0, z: 0, yaw: 0, walkingOnGround: false };
+    let syncChristmasGameplayActors: (() => void) | null = null;
+
+    function disposeChristmasMapDecor() {
+      if (activeChristmasMapDecor) {
+        activeChristmasMapDecor.dispose();
+        activeChristmasMapDecor = null;
+      }
+    }
+
+    function syncChristmasMapDecor(forceRepaint = false, forceRebuild = false) {
+      const adminTheme = getUiV4AdminThemeState();
+      const shouldEnable =
+        adminTheme.unlocked &&
+        adminTheme.theme === 'christmas' &&
+        screenStateRef.current !== 'title';
+
+      if (!shouldEnable) {
+        const hadFx = christmasGameplayFx.isEnabled();
+        christmasGameplayFx.setEnabled(false);
+        syncChristmasGameplayActors?.();
+        if (activeChristmasMapDecor || hadFx) {
+          disposeChristmasMapDecor();
+          if (forceRepaint && screenStateRef.current !== 'title') {
+            ensureRendererReadyAndPaintFrame();
+          }
+        }
+        return;
+      }
+
+      christmasGameplayFx.setEnabled(true);
+      if (forceRebuild) {
+        christmasGameplayFx.resetRuntimeFx();
+      }
+      syncChristmasGameplayActors?.();
+
+      const targetMapId = currentMapRef.current;
+      if (!forceRebuild && activeChristmasMapDecor && activeChristmasMapDecor.mapId === targetMapId) {
+        if (forceRepaint) {
+          ensureRendererReadyAndPaintFrame();
+        }
+        return;
+      }
+
+      disposeChristmasMapDecor();
+      if (!mapInitialized) return;
+      activeChristmasMapDecor = createChristmasMapDecor3d(mapRootGroup, targetMapId, {
+        scene,
+        hemiLight,
+        dirLight,
+        floorMaterial: activeChristmasFloorMat,
+        tintedMaterials: activeChristmasTintedMats,
+        wallColliders,
+        shootableEnvironment,
+      });
+      if (forceRepaint) {
+        ensureRendererReadyAndPaintFrame();
+      }
+    }
+
     function clearArenaMap() {
+      disposeChristmasMapDecor();
+      activeChristmasFloorMat = null;
+      activeChristmasTintedMats = [];
       while (mapRootGroup.children.length > 0) {
         mapRootGroup.remove(mapRootGroup.children[0]);
       }
@@ -2251,13 +2710,21 @@ export default function App() {
     }
     const pots: DestructiblePot[] = [];
 
+    function freezeStaticTransform(obj: THREE.Object3D) {
+      obj.updateMatrix();
+      obj.matrixAutoUpdate = false;
+    }
+    freezeStaticTransform(mapRootGroup);
+
     function spawnPotAt(x: number, y: number, z: number, flowerVariant = 0) {
       const g = new THREE.Group();
       g.position.set(x, y, z);
 
       const mesh = new THREE.Mesh(flowerVariant % 2 === 0 ? potMergedGeoA : potMergedGeoB, potVertexMat);
       mesh.frustumCulled = true;
+      freezeStaticTransform(mesh);
       g.add(mesh);
+      freezeStaticTransform(g);
       mapRootGroup.add(g);
 
       const potObj: DestructiblePot = {
@@ -2305,6 +2772,7 @@ export default function App() {
         pushBatchGeometry(activeDecorBatches, material, geo);
       } else {
         const mesh = new THREE.Mesh(geo, material);
+        freezeStaticTransform(mesh);
         mapDisposableGeometries.push(geo);
         mapRootGroup.add(mesh);
       }
@@ -2319,7 +2787,9 @@ export default function App() {
           pushBatchGeometry(activeDecorBatches, tireMat, tGeo);
         } else {
           mapDisposableGeometries.push(tGeo);
-          mapRootGroup.add(new THREE.Mesh(tGeo, tireMat));
+          const mesh = new THREE.Mesh(tGeo, tireMat);
+          freezeStaticTransform(mesh);
+          mapRootGroup.add(mesh);
         }
       }
       const capGeo = new THREE.CylinderGeometry(0.22, 0.22, 0.06, 10);
@@ -2328,7 +2798,9 @@ export default function App() {
         pushBatchGeometry(activeDecorBatches, tireRimMat, capGeo);
       } else {
         mapDisposableGeometries.push(capGeo);
-        mapRootGroup.add(new THREE.Mesh(capGeo, tireRimMat));
+        const mesh = new THREE.Mesh(capGeo, tireRimMat);
+        freezeStaticTransform(mesh);
+        mapRootGroup.add(mesh);
       }
 
       wallColliders.push({
@@ -2362,6 +2834,7 @@ export default function App() {
         const mesh = new THREE.Mesh(geo, material);
         mesh.castShadow = !isSoftwareGl;
         mesh.receiveShadow = !isSoftwareGl;
+        freezeStaticTransform(mesh);
         mapDisposableGeometries.push(geo);
         mapRootGroup.add(mesh);
         shootableEnvironment.push(mesh);
@@ -2388,7 +2861,9 @@ export default function App() {
         pushBatchGeometry(activeDecorBatches, palmTrunkMat, trunkGeo);
       } else {
         mapDisposableGeometries.push(trunkGeo);
-        mapRootGroup.add(new THREE.Mesh(trunkGeo, palmTrunkMat));
+        const mesh = new THREE.Mesh(trunkGeo, palmTrunkMat);
+        freezeStaticTransform(mesh);
+        mapRootGroup.add(mesh);
       }
 
       for (let i = 0; i < 6; i++) {
@@ -2401,7 +2876,9 @@ export default function App() {
           pushBatchGeometry(activeDecorBatches, palmLeafMat, frondGeo);
         } else {
           mapDisposableGeometries.push(frondGeo);
-          mapRootGroup.add(new THREE.Mesh(frondGeo, palmLeafMat));
+          const mesh = new THREE.Mesh(frondGeo, palmLeafMat);
+          freezeStaticTransform(mesh);
+          mapRootGroup.add(mesh);
         }
       }
 
@@ -2430,6 +2907,7 @@ export default function App() {
           mesh.castShadow = !isSoftwareGl;
           mesh.receiveShadow = !isSoftwareGl;
           mesh.frustumCulled = true;
+          freezeStaticTransform(mesh);
           mapRootGroup.add(mesh);
           shootableEnvironment.push(mesh);
         });
@@ -2447,6 +2925,7 @@ export default function App() {
           mesh.castShadow = false;
           mesh.receiveShadow = false;
           mesh.frustumCulled = true;
+          freezeStaticTransform(mesh);
           mapRootGroup.add(mesh);
         });
         activeDecorBatches.clear();
@@ -2458,6 +2937,7 @@ export default function App() {
     const adBillboardGroup = new THREE.Group();
     adBillboardGroup.name = 'adBillboardGroup';
     adBillboardGroup.visible = showAdBillboardsRef.current;
+    freezeStaticTransform(adBillboardGroup);
     scene.add(adBillboardGroup);
 
     const adTextureLoader = new THREE.TextureLoader();
@@ -2547,6 +3027,7 @@ export default function App() {
           const frameMesh = new THREE.Mesh(frameGeo, adFrameMat);
           frameMesh.castShadow = false;
           frameMesh.receiveShadow = false;
+          freezeStaticTransform(frameMesh);
           board.add(frameMesh);
 
           // Thin front poster plane — readable on dark maps without glaring, polygonOffset prevents z-fighting
@@ -2562,7 +3043,9 @@ export default function App() {
           posterMesh.position.z = frameDepth / 2 + 0.004;
           posterMesh.castShadow = false;
           posterMesh.receiveShadow = false;
+          freezeStaticTransform(posterMesh);
           board.add(posterMesh);
+          freezeStaticTransform(board);
 
           adBillboardDisposables.push(frameGeo, posterGeo, posterMat);
           adBillboardGroup.add(board);
@@ -2600,12 +3083,16 @@ export default function App() {
         hemiLight.groundColor.setHex(0x3d2e24);
         dirLight.color.setHex(0xfff1d6);
 
+        const warehouseFloorMat = trackMat(
+          new THREE.MeshStandardMaterial({ color: 0xe2e8f0, map: getConcreteTex(), roughness: 0.78, metalness: 0.12 })
+        );
         const floorMesh = new THREE.Mesh(
           trackGeo(new THREE.PlaneGeometry(ARENA_HALF * 2, ARENA_HALF * 2)),
-          trackMat(new THREE.MeshStandardMaterial({ color: 0xe2e8f0, map: getConcreteTex(), roughness: 0.78, metalness: 0.12 }))
+          warehouseFloorMat
         );
         floorMesh.rotation.x = -Math.PI / 2;
         floorMesh.receiveShadow = !isSoftwareGl;
+        freezeStaticTransform(floorMesh);
         mapRootGroup.add(floorMesh);
         shootableEnvironment.push(floorMesh);
 
@@ -2615,9 +3102,14 @@ export default function App() {
         );
         zoneCenter.rotation.x = -Math.PI / 2;
         zoneCenter.position.y = 0.02;
+        freezeStaticTransform(zoneCenter);
         mapRootGroup.add(zoneCenter);
 
         const periMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xdbeafe, map: getWallTex(), roughness: 0.8, metalness: 0.12 }));
+        activeChristmasFloorMat = warehouseFloorMat;
+        activeChristmasTintedMats = [
+          { material: periMat, winterColorHex: 0xeef6ff, winterEmissiveHex: 0x162638, winterEmissiveIntensity: 0.12 },
+        ];
         addMapBox(0, -ARENA_HALF, ARENA_HALF * 2, 5.8, 1.6, periMat);
         addMapBox(0, ARENA_HALF, ARENA_HALF * 2, 5.8, 1.6, periMat);
         addMapBox(-ARENA_HALF, 0, 1.6, 5.8, ARENA_HALF * 2, periMat);
@@ -2674,16 +3166,24 @@ export default function App() {
         hemiLight.groundColor.setHex(0x1e293b);
         dirLight.color.setHex(0xe0f2fe);
 
+        const docksFloorMat = trackMat(
+          new THREE.MeshStandardMaterial({ color: 0xdbeafe, map: getAsphaltTex(), roughness: 0.55, metalness: 0.25 })
+        );
         const floorMesh = new THREE.Mesh(
           trackGeo(new THREE.PlaneGeometry(ARENA_HALF * 2, ARENA_HALF * 2)),
-          trackMat(new THREE.MeshStandardMaterial({ color: 0xdbeafe, map: getAsphaltTex(), roughness: 0.55, metalness: 0.25 }))
+          docksFloorMat
         );
         floorMesh.rotation.x = -Math.PI / 2;
         floorMesh.receiveShadow = !isSoftwareGl;
+        freezeStaticTransform(floorMesh);
         mapRootGroup.add(floorMesh);
         shootableEnvironment.push(floorMesh);
 
         const periMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x94a3b8, map: getWallTex(), roughness: 0.75, metalness: 0.25 }));
+        activeChristmasFloorMat = docksFloorMat;
+        activeChristmasTintedMats = [
+          { material: periMat, winterColorHex: 0xcbe0f5, winterEmissiveHex: 0x122236, winterEmissiveIntensity: 0.14 },
+        ];
         addMapBox(0, -ARENA_HALF, ARENA_HALF * 2, 5.8, 1.6, periMat);
         addMapBox(0, ARENA_HALF, ARENA_HALF * 2, 5.8, 1.6, periMat);
         addMapBox(-ARENA_HALF, 0, 1.6, 5.8, ARENA_HALF * 2, periMat);
@@ -2726,12 +3226,16 @@ export default function App() {
         hemiLight.groundColor.setHex(0x232d3b);
         dirLight.color.setHex(0xf8fafc);
 
+        const duelFloorMat = trackMat(
+          new THREE.MeshStandardMaterial({ color: 0xdbe6f2, map: getConcreteTex(), roughness: 0.74, metalness: 0.14 })
+        );
         const floorMesh = new THREE.Mesh(
           trackGeo(new THREE.PlaneGeometry(ARENA_HALF * 2, ARENA_HALF * 2)),
-          trackMat(new THREE.MeshStandardMaterial({ color: 0xdbe6f2, map: getConcreteTex(), roughness: 0.74, metalness: 0.14 }))
+          duelFloorMat
         );
         floorMesh.rotation.x = -Math.PI / 2;
         floorMesh.receiveShadow = !isSoftwareGl;
+        freezeStaticTransform(floorMesh);
         mapRootGroup.add(floorMesh);
         shootableEnvironment.push(floorMesh);
 
@@ -2742,6 +3246,7 @@ export default function App() {
         );
         midLine.rotation.x = -Math.PI / 2;
         midLine.position.y = 0.02;
+        freezeStaticTransform(midLine);
         mapRootGroup.add(midLine);
 
         const duelRing = new THREE.Mesh(
@@ -2750,10 +3255,16 @@ export default function App() {
         );
         duelRing.rotation.x = -Math.PI / 2;
         duelRing.position.y = 0.025;
+        freezeStaticTransform(duelRing);
         mapRootGroup.add(duelRing);
 
         const periMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xcbd5e1, map: getWallTex(), roughness: 0.78, metalness: 0.15 }));
         const slateCoverMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x475569, map: getWallTex(), roughness: 0.68, metalness: 0.22 }));
+        activeChristmasFloorMat = duelFloorMat;
+        activeChristmasTintedMats = [
+          { material: periMat, winterColorHex: 0xe6f2ff, winterEmissiveHex: 0x162638, winterEmissiveIntensity: 0.12 },
+          { material: slateCoverMat, winterColorHex: 0x748da6, winterEmissiveHex: 0x142230, winterEmissiveIntensity: 0.1 },
+        ];
 
         // Compact 38x38m Perimeter Walls
         addMapBox(0, -ARENA_HALF, ARENA_HALF * 2, 5.6, 1.4, periMat);
@@ -2805,22 +3316,30 @@ export default function App() {
         dirLight.color.setHex(0xfff3d1);
 
         const sandstoneTex = getSandstoneTex();
+        const outpostFloorMat = trackMat(
+          new THREE.MeshStandardMaterial({ color: 0xfcd34d, map: sandstoneTex, roughness: 0.86, metalness: 0.04 })
+        );
         const floorMesh = new THREE.Mesh(
           trackGeo(new THREE.PlaneGeometry(ARENA_HALF * 2, ARENA_HALF * 2)),
-          trackMat(new THREE.MeshStandardMaterial({ color: 0xfcd34d, map: sandstoneTex, roughness: 0.86, metalness: 0.04 }))
+          outpostFloorMat
         );
         floorMesh.rotation.x = -Math.PI / 2;
         floorMesh.receiveShadow = !isSoftwareGl;
+        freezeStaticTransform(floorMesh);
         mapRootGroup.add(floorMesh);
         shootableEnvironment.push(floorMesh);
 
         // Sandstone Courtyard Paved Ring
+        const courtyardOctMat = trackMat(
+          new THREE.MeshStandardMaterial({ color: 0xd97706, roughness: 0.85, side: THREE.DoubleSide })
+        );
         const courtyardOct = new THREE.Mesh(
           trackGeo(new THREE.RingGeometry(3.8, 8.2, 8)),
-          trackMat(new THREE.MeshStandardMaterial({ color: 0xd97706, roughness: 0.85, side: THREE.DoubleSide }))
+          courtyardOctMat
         );
         courtyardOct.rotation.x = -Math.PI / 2;
         courtyardOct.position.y = 0.02;
+        freezeStaticTransform(courtyardOct);
         mapRootGroup.add(courtyardOct);
 
         const sandWallMat = trackMat(
@@ -2846,6 +3365,12 @@ export default function App() {
             metalness: 0.12,
           })
         );
+        activeChristmasFloorMat = outpostFloorMat;
+        activeChristmasTintedMats = [
+          { material: courtyardOctMat, winterColorHex: 0xc2dbf0, winterEmissiveHex: 0x1a2e42, winterEmissiveIntensity: 0.12 },
+          { material: sandWallMat, winterColorHex: 0xdce8f4, winterEmissiveHex: 0x1d3145, winterEmissiveIntensity: 0.14 },
+          { material: hescoMat, winterColorHex: 0xcbd8e6, winterEmissiveHex: 0x172738, winterEmissiveIntensity: 0.1 },
+        ];
 
         // Perimeter Fortress Crenellated Walls
         addMapBox(0, -ARENA_HALF, ARENA_HALF * 2, 5.8, 1.6, sandWallMat);
@@ -2997,6 +3522,9 @@ export default function App() {
 
       // Mount compact purely-visual ad billboards for the active map (no colliders/hitboxes)
       buildMapAdBillboards(mapId);
+
+      // Mount static 3D Christmas decor ONLY when hidden Admin theme === 'christmas' and in-match
+      syncChristmasMapDecor(false);
     }
 
     interface PickupItem {
@@ -3060,22 +3588,28 @@ export default function App() {
       activeSpots.forEach((spot) => {
         const g = new THREE.Group();
         const box = new THREE.Mesh(pickupBoxGeo, pickupBoxMats[spot.type]);
+        box.userData.isStandardPickupMesh = true;
+        freezeStaticTransform(box);
         g.add(box);
 
         if (spot.type === 'hp') {
           const cross = new THREE.Mesh(pickupCrossGeo, pickupCrossMat);
+          cross.userData.isStandardPickupMesh = true;
+          freezeStaticTransform(cross);
           g.add(cross);
         }
 
         const ring = new THREE.Mesh(pickupRingGeo, pickupRingMats[spot.type]);
         ring.rotation.x = -Math.PI / 2;
         ring.position.y = -0.35;
+        freezeStaticTransform(ring);
         g.add(ring);
 
         g.position.set(spot.x, 0.6, spot.z);
         scene.add(g);
         pickups.push({ group: g, type: spot.type, x: spot.x, z: spot.z, active: true, timer: 0 });
       });
+      christmasGameplayFx.syncPickups(pickups);
     }
 
     setBootProgress({ pct: 68, labelFa: 'ساخت نقشه و موانع...', ready: false });
@@ -3117,9 +3651,6 @@ export default function App() {
     muzzleFlashGroup.visible = false;
     weaponRecoilGroup.add(muzzleFlashGroup);
 
-    const muzzlePointLight = new THREE.PointLight(0xffaa33, 0, 7);
-    camera.add(muzzlePointLight);
-
     // Upgraded procedural PBR material library & composite 3D base weapon models
     const weaponMatLib = createWeaponMaterialLibrary(maxAniso);
     const gloveMat = weaponMatLib.glove;
@@ -3127,6 +3658,7 @@ export default function App() {
 
     const standardAkModel = buildUpgradedAK47(weaponMatLib);
     let infernoAkModel: ReturnType<typeof buildInfernoReaperAK47> | null = null;
+    let candyCaneAkModel: ReturnType<typeof buildCandyCaneSovereignAK47> | null = null;
     const akSkinRootGroup = new THREE.Group();
     akSkinRootGroup.add(standardAkModel.group);
     const akModel: WeaponModelResult = {
@@ -3139,10 +3671,15 @@ export default function App() {
       dispose: () => standardAkModel.dispose(),
     };
     const syncLocalAkSkinVisuals = () => {
-      const useInferno =
-        ogFeaturesRef.current.skinsAndCollection &&
-        getGameplayEquipped().ak47_skin === LEGENDARY_AK47_ID;
-      if (useInferno) {
+      const equippedAk = ogFeaturesRef.current.skinsAndCollection
+        ? getGameplayEquipped().ak47_skin
+        : null;
+      if (equippedAk === LEGENDARY_AK47_ID) {
+        if (candyCaneAkModel) {
+          akSkinRootGroup.remove(candyCaneAkModel.group);
+          candyCaneAkModel.dispose();
+          candyCaneAkModel = null;
+        }
         if (!infernoAkModel) {
           infernoAkModel = buildInfernoReaperAK47({
             includeHands: true,
@@ -3158,6 +3695,27 @@ export default function App() {
         akModel.bolt = infernoAkModel.bolt;
         akModel.boltRestZ = -0.02;
         akModel.boltTravelZ = 0.068;
+      } else if (equippedAk === LEGENDARY_AK47_CHRISTMAS_ID) {
+        if (infernoAkModel) {
+          akSkinRootGroup.remove(infernoAkModel.group);
+          infernoAkModel.dispose();
+          infernoAkModel = null;
+        }
+        if (!candyCaneAkModel) {
+          candyCaneAkModel = buildCandyCaneSovereignAK47({
+            includeHands: true,
+            gloveMat,
+            sleeveMat,
+            maxAnisotropy: maxAniso,
+          });
+          akSkinRootGroup.add(candyCaneAkModel.group);
+        }
+        candyCaneAkModel.group.visible = true;
+        standardAkModel.group.visible = false;
+        akModel.mag = candyCaneAkModel.mag;
+        akModel.bolt = candyCaneAkModel.bolt;
+        akModel.boltRestZ = -0.02;
+        akModel.boltTravelZ = 0.068;
       } else {
         standardAkModel.group.visible = true;
         akModel.mag = standardAkModel.mag;
@@ -3169,6 +3727,11 @@ export default function App() {
           infernoAkModel.dispose();
           infernoAkModel = null;
         }
+        if (candyCaneAkModel) {
+          akSkinRootGroup.remove(candyCaneAkModel.group);
+          candyCaneAkModel.dispose();
+          candyCaneAkModel = null;
+        }
       }
     };
     syncLocalAkSkinVisuals();
@@ -3176,6 +3739,7 @@ export default function App() {
     const m4Model = buildUpgradedM4A1(weaponMatLib);
     const standardSniperModel = buildUpgradedSniper(weaponMatLib);
     let voidSniperModel: ReturnType<typeof buildVoidPiercerSniper> | null = null;
+    let frostbiteSniperModel: ReturnType<typeof buildFrostbiteSovereignAWM> | null = null;
     const sniperSkinRootGroup = new THREE.Group();
     sniperSkinRootGroup.add(standardSniperModel.group);
     const sniperModel: WeaponModelResult = {
@@ -3188,10 +3752,17 @@ export default function App() {
       dispose: () => standardSniperModel.dispose(),
     };
     const syncLocalSniperSkinVisuals = () => {
-      const useVoid =
-        ogFeaturesRef.current.skinsAndCollection &&
-        getGameplayEquipped().sniper_skin === LEGENDARY_SNIPER_ID;
+      const equippedSniper = ogFeaturesRef.current.skinsAndCollection
+        ? getGameplayEquipped().sniper_skin
+        : null;
+      const useVoid = equippedSniper === LEGENDARY_SNIPER_ID;
+      const useFrostbite = equippedSniper === LEGENDARY_SNIPER_CHRISTMAS_ID;
       if (useVoid) {
+        if (frostbiteSniperModel) {
+          sniperSkinRootGroup.remove(frostbiteSniperModel.group);
+          frostbiteSniperModel.dispose();
+          frostbiteSniperModel = null;
+        }
         if (!voidSniperModel) {
           voidSniperModel = buildVoidPiercerSniper({
             includeHands: true,
@@ -3205,14 +3776,44 @@ export default function App() {
         standardSniperModel.group.visible = false;
         sniperModel.mag = voidSniperModel.mag;
         sniperModel.bolt = null;
-      } else {
-        standardSniperModel.group.visible = true;
-        sniperModel.mag = standardSniperModel.mag;
-        sniperModel.bolt = standardSniperModel.bolt;
+        sniperModel.boltRestZ = standardSniperModel.boltRestZ;
+        sniperModel.boltTravelZ = standardSniperModel.boltTravelZ;
+      } else if (useFrostbite) {
         if (voidSniperModel) {
           sniperSkinRootGroup.remove(voidSniperModel.group);
           voidSniperModel.dispose();
           voidSniperModel = null;
+        }
+        if (!frostbiteSniperModel) {
+          frostbiteSniperModel = buildFrostbiteSovereignAWM({
+            includeHands: true,
+            gloveMat,
+            sleeveMat,
+            maxAnisotropy: maxAniso,
+          });
+          sniperSkinRootGroup.add(frostbiteSniperModel.group);
+        }
+        frostbiteSniperModel.group.visible = true;
+        standardSniperModel.group.visible = false;
+        sniperModel.mag = frostbiteSniperModel.mag;
+        sniperModel.bolt = frostbiteSniperModel.bolt;
+        sniperModel.boltRestZ = 0.05;
+        sniperModel.boltTravelZ = 0.068;
+      } else {
+        standardSniperModel.group.visible = true;
+        sniperModel.mag = standardSniperModel.mag;
+        sniperModel.bolt = standardSniperModel.bolt;
+        sniperModel.boltRestZ = standardSniperModel.boltRestZ;
+        sniperModel.boltTravelZ = standardSniperModel.boltTravelZ;
+        if (voidSniperModel) {
+          sniperSkinRootGroup.remove(voidSniperModel.group);
+          voidSniperModel.dispose();
+          voidSniperModel = null;
+        }
+        if (frostbiteSniperModel) {
+          sniperSkinRootGroup.remove(frostbiteSniperModel.group);
+          frostbiteSniperModel.dispose();
+          frostbiteSniperModel = null;
         }
       }
     };
@@ -3273,6 +3874,7 @@ export default function App() {
     const pistolModel = buildUpgradedPistol(weaponMatLib);
     const standardKatanaModel = buildUpgradedKatana(weaponMatLib);
     let sakuraKatanaModel: ReturnType<typeof buildSakuraKatana3D> | null = null;
+    let frostbiteKatanaModel: ReturnType<typeof buildFrostbiteKatana3D> | null = null;
     const katanaSkinRootGroup = new THREE.Group();
     katanaSkinRootGroup.add(standardKatanaModel.group);
     const katanaModel: WeaponModelResult = {
@@ -3283,10 +3885,30 @@ export default function App() {
       dispose: () => standardKatanaModel.dispose(),
     };
     const syncLocalKatanaSkinVisuals = () => {
-      const useSakura =
-        ogFeaturesRef.current.skinsAndCollection &&
-        getGameplayEquipped().katana_skin === LEGENDARY_KATANA_ID;
-      if (useSakura) {
+      const equippedKatanaSkin = ogFeaturesRef.current.skinsAndCollection
+        ? getGameplayEquipped().katana_skin
+        : null;
+      const useSakura = equippedKatanaSkin === LEGENDARY_KATANA_ID;
+      const useFrostbite = equippedKatanaSkin === LEGENDARY_KATANA_CHRISTMAS_ID;
+      if (useFrostbite) {
+        if (!frostbiteKatanaModel) {
+          frostbiteKatanaModel = buildFrostbiteKatana3D({
+            includeHands: true,
+            gloveMat,
+            sleeveMat,
+            maxAnisotropy: maxAniso,
+          });
+          katanaSkinRootGroup.add(frostbiteKatanaModel.group);
+        }
+        frostbiteKatanaModel.group.visible = true;
+        standardKatanaModel.group.visible = false;
+        katanaModel.bladePivot = frostbiteKatanaModel.bladePivot;
+        if (sakuraKatanaModel) {
+          katanaSkinRootGroup.remove(sakuraKatanaModel.group);
+          sakuraKatanaModel.dispose();
+          sakuraKatanaModel = null;
+        }
+      } else if (useSakura) {
         if (!sakuraKatanaModel) {
           sakuraKatanaModel = buildSakuraKatana3D({
             includeHands: true,
@@ -3299,6 +3921,11 @@ export default function App() {
         sakuraKatanaModel.group.visible = true;
         standardKatanaModel.group.visible = false;
         katanaModel.bladePivot = sakuraKatanaModel.bladePivot;
+        if (frostbiteKatanaModel) {
+          katanaSkinRootGroup.remove(frostbiteKatanaModel.group);
+          frostbiteKatanaModel.dispose();
+          frostbiteKatanaModel = null;
+        }
       } else {
         standardKatanaModel.group.visible = true;
         katanaModel.bladePivot = standardKatanaModel.bladePivot;
@@ -3307,11 +3934,17 @@ export default function App() {
           sakuraKatanaModel.dispose();
           sakuraKatanaModel = null;
         }
+        if (frostbiteKatanaModel) {
+          katanaSkinRootGroup.remove(frostbiteKatanaModel.group);
+          frostbiteKatanaModel.dispose();
+          frostbiteKatanaModel = null;
+        }
       }
     };
     syncLocalKatanaSkinVisuals();
     const standardLmgModel = buildUpgradedLMG(weaponMatLib);
     let tempestLmgModel: ReturnType<typeof buildTempestAegisM249> | null = null;
+    let sakuraLmgModel: ReturnType<typeof buildSakuraCrimsonM249> | null = null;
     const lmgSkinRootGroup = new THREE.Group();
     lmgSkinRootGroup.add(standardLmgModel.group);
     const lmgModel: WeaponModelResult = {
@@ -3324,10 +3957,18 @@ export default function App() {
       dispose: () => standardLmgModel.dispose(),
     };
     const syncLocalLmgSkinVisuals = () => {
-      const useTempest =
-        ogFeaturesRef.current.skinsAndCollection &&
-        getGameplayEquipped().m249_skin === MYTHIC_M249_ID;
+      const activeM249Skin = ogFeaturesRef.current.skinsAndCollection
+        ? getGameplayEquipped().m249_skin
+        : null;
+      const useTempest = activeM249Skin === MYTHIC_M249_ID;
+      const useSakura = activeM249Skin === EPIC_M249_SAKURA_ID;
+
       if (useTempest) {
+        if (sakuraLmgModel) {
+          lmgSkinRootGroup.remove(sakuraLmgModel.group);
+          sakuraLmgModel.dispose();
+          sakuraLmgModel = null;
+        }
         if (!tempestLmgModel) {
           tempestLmgModel = buildTempestAegisM249({
             includeHands: true,
@@ -3342,6 +3983,24 @@ export default function App() {
         standardLmgModel.group.visible = false;
         lmgModel.mag = tempestLmgModel.mag;
         lmgModel.bolt = null;
+      } else if (useSakura) {
+        if (tempestLmgModel) {
+          lmgSkinRootGroup.remove(tempestLmgModel.group);
+          tempestLmgModel.dispose();
+          tempestLmgModel = null;
+        }
+        if (!sakuraLmgModel) {
+          sakuraLmgModel = buildSakuraCrimsonM249({
+            baseMats: weaponMatLib,
+            includeHands: true,
+            maxAnisotropy: maxAniso,
+          });
+          lmgSkinRootGroup.add(sakuraLmgModel.group);
+        }
+        sakuraLmgModel.group.visible = true;
+        standardLmgModel.group.visible = false;
+        lmgModel.mag = sakuraLmgModel.mag;
+        lmgModel.bolt = sakuraLmgModel.bolt;
       } else {
         standardLmgModel.group.visible = true;
         lmgModel.mag = standardLmgModel.mag;
@@ -3350,6 +4009,11 @@ export default function App() {
           lmgSkinRootGroup.remove(tempestLmgModel.group);
           tempestLmgModel.dispose();
           tempestLmgModel = null;
+        }
+        if (sakuraLmgModel) {
+          lmgSkinRootGroup.remove(sakuraLmgModel.group);
+          sakuraLmgModel.dispose();
+          sakuraLmgModel = null;
         }
       }
     };
@@ -3746,6 +4410,40 @@ export default function App() {
     const _fxTmpV1 = new THREE.Vector3();
     const _fxTmpV2 = new THREE.Vector3();
     const _fxTmpV3 = new THREE.Vector3();
+    const _fxTmpV4 = new THREE.Vector3();
+    const _losTargetVec = new THREE.Vector3();
+    const _losToTarget = new THREE.Vector3();
+    const _losHitsScratch: THREE.Intersection[] = [];
+    const _shootHitsScratch: THREE.Intersection[] = [];
+    const _laserHitsScratch: THREE.Intersection[] = [];
+    const _pingHitsScratch: THREE.Intersection[] = [];
+    const _remoteFromScratch = new THREE.Vector3();
+    const _remoteToScratch = new THREE.Vector3();
+    const _pendingOnlineHitsScratch: Array<{ targetId: string; dmg: number; isHead: boolean }> = [];
+    interface AimAssistTargetScratch {
+      id: string;
+      x: number;
+      y: number;
+      z: number;
+      visible: boolean;
+    }
+    const _aimAssistTargetsScratch: AimAssistTargetScratch[] = [];
+    const _aimAssistEntryPool: AimAssistTargetScratch[] = [];
+    function pushAimAssistTarget(id: string, x: number, y: number, z: number) {
+      const idx = _aimAssistTargetsScratch.length;
+      let entry = _aimAssistEntryPool[idx];
+      if (!entry) {
+        entry = { id, x, y, z, visible: true };
+        _aimAssistEntryPool.push(entry);
+      } else {
+        entry.id = id;
+        entry.x = x;
+        entry.y = y;
+        entry.z = z;
+        entry.visible = true;
+      }
+      _aimAssistTargetsScratch.push(entry);
+    }
     const _sprintTargetPos = new THREE.Vector3(0.12, -0.25, -0.32);
     const _eclipseAdsPos = new THREE.Vector3(0.0, -0.172, -0.27);
     const _tempestAdsPos = new THREE.Vector3(0.0, -0.178, -0.25);
@@ -3754,6 +4452,8 @@ export default function App() {
     const _aiEye = new THREE.Vector3();
     const _aiPlayerChest = new THREE.Vector3();
     const _aiGunTip = new THREE.Vector3();
+    const _ffaTargetChest = new THREE.Vector3();
+    const _ffaCandidates: FfaBotCandidate[] = [];
     const _ebPrevPos = new THREE.Vector3();
     const _ebChest = new THREE.Vector3();
     const _shotDir = new THREE.Vector3();
@@ -3822,6 +4522,7 @@ export default function App() {
       speed: number;
       dmg: number;
       life: number;
+      ownerBot: EnemyBot | null;
     }
 
     const eBulletGeo = new THREE.BoxGeometry(0.045, 0.045, 0.65);
@@ -3834,7 +4535,15 @@ export default function App() {
       m.visible = false;
       m.frustumCulled = false;
       scene.add(m);
-      enemyBulletPool.push({ active: false, mesh: m, dir: new THREE.Vector3(), speed: 24, dmg: 10, life: 0 });
+      enemyBulletPool.push({
+        active: false,
+        mesh: m,
+        dir: new THREE.Vector3(),
+        speed: 24,
+        dmg: 10,
+        life: 0,
+        ownerBot: null,
+      });
     }
 
     function clearEnemyBullets() {
@@ -3860,10 +4569,17 @@ export default function App() {
     // Pooled GPU-instanced VFX for Inferno Reaper, Void Piercer, Mythic Tempest Aegis & Mythic Eclipse Breacher (0 dynamic lights)
     const infernoVfxPool = new InfernoVfxPool(scene, 60);
     const voidVfxPool = new VoidPiercerVfxPool(scene, 60);
+    const frostbiteVfxPool = new FrostbiteAwmVfxPool(scene, FROSTBITE_MAX_POOLED_PARTICLES);
     const tempestVfxPool = new TempestAegisVfxPool(scene);
     const eclipseVfxPool = new EclipseBreacherVfxPool(scene);
     const sakuraVfxPool = new SakuraVfxPool(scene, 44);
+    const frostbiteKatanaVfxPool = new FrostbiteKatanaVfxPool(
+      scene,
+      FROSTBITE_KATANA_MAX_POOLED_PARTICLES
+    );
     const novaDragonVfxPool = new NovaDragonVfxPool(scene, 56);
+    const candyCaneVfxPool = new CandyCaneVfxPool(scene, CANDY_CANE_MAX_POOLED_PARTICLES);
+    let candyCaneShotSeq = 0;
     let lastTempestReloadPhase: string = 'idle';
     let lastEclipseReloadPhase: string = 'idle';
     let lastEclipseReloadShellIndex = -1;
@@ -3936,11 +4652,15 @@ export default function App() {
 
     const cancelLocalMythicEmote = (notifyNetwork = true) => {
       if (!localEmoteActive) return;
-      localEmoteActive = false;
-      localEmoteId = null;
+      const tr = cancelEmoteTransition();
+      localEmoteActive = tr.isEmoting;
+      localEmoteId = tr.emoteId;
       localEmoteElapsedSec = 0;
       if (notifyNetwork && activeOnlineRoomCode) {
         peerManager.sendEmote(null);
+      }
+      if (tr.shouldSyncSight) {
+        syncSniperScopeState();
       }
     };
 
@@ -3952,7 +4672,7 @@ export default function App() {
       const hasShotgunMythic = activeEq.shotgun_skin === MYTHIC_SHOTGUN_ID;
       const hasM249Mythic = activeEq.m249_skin === MYTHIC_M249_ID;
       const canUseEclipseEmote = curW?.id === 'shotgun' && hasShotgunMythic;
-      const canUseTempestEmote = hasM249Mythic && (!canUseEclipseEmote);
+      const canUseTempestEmote = hasM249Mythic && !canUseEclipseEmote;
       if (!canUseEclipseEmote && !canUseTempestEmote) return;
       if (isRoundInputLocked(peerManager.getRoom())) return;
       if (localEmoteActive) {
@@ -3964,15 +4684,21 @@ export default function App() {
         return;
       }
       localInspectProgress = -1;
-      localEmoteActive = true;
-      localEmoteId = canUseEclipseEmote ? MYTHIC_SHOTGUN_EMOTE_ID : MYTHIC_M249_EMOTE_ID;
+      const nextEmoteId = canUseEclipseEmote ? MYTHIC_SHOTGUN_EMOTE_ID : MYTHIC_M249_EMOTE_ID;
+      const tr = beginEmoteTransition(nextEmoteId);
+      isADS = tr.isADS;
+      localEmoteActive = tr.isEmoting;
+      localEmoteId = tr.emoteId;
       localEmoteElapsedSec = 0;
       localEmoteCooldownSec = canUseEclipseEmote
         ? MYTHIC_SHOTGUN_PERKS.emoteCooldownSec
         : MYTHIC_M249_PERKS.emoteCooldownSec;
-      isADS = false;
-      setIsSniperScoped(false);
-      setIsEclipseAdsSight(false);
+      if (tr.shouldClearAdsButton) {
+        document.getElementById('btn-ads')?.classList.remove('active-ads');
+      }
+      if (tr.shouldSyncSight) {
+        syncSniperScopeState();
+      }
       if (canUseEclipseEmote) {
         sound.playEclipseEmote();
       } else {
@@ -4064,6 +4790,7 @@ export default function App() {
       });
     }
     shellInstancedMesh.instanceMatrix.needsUpdate = true;
+    freezeStaticTransform(shellInstancedMesh);
     scene.add(shellInstancedMesh);
 
     function spawnShell() {
@@ -4117,16 +4844,20 @@ export default function App() {
     }
     particleInstancedMesh.instanceMatrix.needsUpdate = true;
     if (particleInstancedMesh.instanceColor) particleInstancedMesh.instanceColor.needsUpdate = true;
+    freezeStaticTransform(particleInstancedMesh);
     scene.add(particleInstancedMesh);
 
     const getTotalActiveParticles = (): number =>
       activeBaseParticleCount +
       infernoVfxPool.getActiveParticleCount() +
       voidVfxPool.getActiveParticleCount() +
+      frostbiteVfxPool.getActiveParticleCount() +
       tempestVfxPool.getActiveParticleCount() +
       eclipseVfxPool.getActiveParticleCount() +
       sakuraVfxPool.getActiveParticleCount() +
-      novaDragonVfxPool.getActiveParticleCount();
+      frostbiteKatanaVfxPool.getActiveParticleCount() +
+      novaDragonVfxPool.getActiveParticleCount() +
+      candyCaneVfxPool.getActiveParticleCount();
 
     function spawnParticles(pos: THREE.Vector3, colorHex: number, count = 7, speed = 5) {
       const scaledCount = Math.max(1, Math.round(count * activeFxBudget.particleCountScale));
@@ -4272,6 +5003,7 @@ export default function App() {
         decalPool[i].mesh.visible = false;
       }
       sakuraVfxPool.clear();
+      frostbiteKatanaVfxPool.clear();
       novaDragonVfxPool.clear();
     }
 
@@ -4345,6 +5077,7 @@ export default function App() {
       deathTimer: number;
       deathDir: number;
       hitFlash: number;
+      frostFreezeTimer: number;
       strafeDir: number;
       strafeTimer: number;
       fireTimer: number;
@@ -4358,6 +5091,10 @@ export default function App() {
 
     const enemies: EnemyBot[] = [];
     let enemyHitMeshes: THREE.Object3D[] = [];
+    syncChristmasGameplayActors = () => {
+      christmasGameplayFx.syncPickups(pickups);
+      christmasGameplayFx.syncBots(enemies);
+    };
 
     function countAliveEnemies(): number {
       let count = 0;
@@ -4557,6 +5294,7 @@ export default function App() {
     }
 
     function disposeEnemyBot(e: EnemyBot) {
+      christmasGameplayFx.detachBot(e);
       scene.remove(e.root);
       e.bodyMat.dispose();
     }
@@ -4665,6 +5403,10 @@ export default function App() {
       root.add(shadowDisc, legL, legR, torso, armorRigMesh, head, armL, armR, weaponGroup, hpBg, hpFill);
       scene.add(root);
 
+      const offlineBotModeProfile =
+        playModeRef.current === 'campaign' && !peerManager.getRoom()
+          ? resolveOfflineBotModeProfile(offlineGameModeRef.current)
+          : null;
       const scaledHp = Math.round(cfg.hp * params.hpMult);
       const enemy: EnemyBot = {
         type: typeKey,
@@ -4686,16 +5428,17 @@ export default function App() {
         hp: scaledHp,
         maxHp: scaledHp,
         speed: cfg.speed * params.speedMult,
-        dmg: Math.max(1, Math.round(cfg.dmg * params.dmgMult)),
-        fireInterval: cfg.fireInterval * params.fireIntervalMult,
-        bulletSpeed: params.bulletSpeed,
+        dmg: Math.max(1, Math.round(cfg.dmg * params.dmgMult * (offlineBotModeProfile?.dmgMult ?? 1))),
+        fireInterval: cfg.fireInterval * params.fireIntervalMult * (offlineBotModeProfile?.fireIntervalMult ?? 1),
+        bulletSpeed: params.bulletSpeed * (offlineBotModeProfile?.bulletSpeedMult ?? 1),
         spread: params.spread,
-        desiredRangeMult: params.desiredRangeMult,
+        desiredRangeMult: params.desiredRangeMult * (offlineBotModeProfile?.desiredRangeMult ?? 1),
         strafeFrequencyMult: params.strafeFrequencyMult,
         alive: true,
         deathTimer: 0,
         deathDir: Math.random() > 0.5 ? 1 : -1,
         hitFlash: 0,
+        frostFreezeTimer: 0,
         strafeDir: Math.random() > 0.5 ? 1 : -1,
         strafeTimer: 1 + Math.random() * 2,
         fireTimer: 1.0 + Math.random() * cfg.fireInterval,
@@ -4717,20 +5460,26 @@ export default function App() {
         });
       });
       enemies.push(enemy);
+      christmasGameplayFx.attachBot(enemy);
       rebuildEnemyHitboxes();
       return enemy;
     }
 
     function applyLiveBotParamsToExistingBots() {
       const params = computeBotParameters(playModeRef.current, currentBotDifficulty, trainingConfigRef.current);
+      const offlineBotModeProfile =
+        playModeRef.current === 'campaign' && !peerManager.getRoom()
+          ? resolveOfflineBotModeProfile(offlineGameModeRef.current)
+          : null;
       enemies.forEach((e) => {
         if (!e.alive) return;
         e.speed = e.cfg.speed * params.speedMult;
-        e.dmg = Math.max(1, Math.round(e.cfg.dmg * params.dmgMult));
-        e.fireInterval = e.cfg.fireInterval * params.fireIntervalMult;
-        e.bulletSpeed = params.bulletSpeed;
+        e.dmg = Math.max(1, Math.round(e.cfg.dmg * params.dmgMult * (offlineBotModeProfile?.dmgMult ?? 1)));
+        e.fireInterval =
+          e.cfg.fireInterval * params.fireIntervalMult * (offlineBotModeProfile?.fireIntervalMult ?? 1);
+        e.bulletSpeed = params.bulletSpeed * (offlineBotModeProfile?.bulletSpeedMult ?? 1);
         e.spread = params.spread;
-        e.desiredRangeMult = params.desiredRangeMult;
+        e.desiredRangeMult = params.desiredRangeMult * (offlineBotModeProfile?.desiredRangeMult ?? 1);
         e.strafeFrequencyMult = params.strafeFrequencyMult;
       });
     }
@@ -4740,7 +5489,8 @@ export default function App() {
       targetPos: THREE.Vector3,
       dmg: number,
       spread: number,
-      bulletSpeed: number
+      bulletSpeed: number,
+      ownerBot: EnemyBot | null = null
     ) {
       let slot = enemyBulletPool[enemyBulletCursor];
       for (let i = 0; i < ENEMY_BULLET_POOL_SIZE; i++) {
@@ -4760,6 +5510,7 @@ export default function App() {
       slot.dir.z += (Math.random() - 0.5) * spread;
       slot.dir.normalize();
       slot.active = true;
+      slot.ownerBot = ownerBot;
       slot.speed = bulletSpeed;
       slot.dmg = dmg;
       slot.life = 2.8;
@@ -4845,9 +5596,9 @@ export default function App() {
       pot.alive = false;
       pot.respawnTimer = 12.0;
       pot.group.visible = false;
-      const worldPt = new THREE.Vector3(pot.x, pot.y + 0.35, pot.z);
-      spawnParticles(worldPt, 0xd95f2a, 9, 5.2);
-      spawnParticles(worldPt, 0x16c65a, 5, 4.0);
+      _fxTmpV4.set(pot.x, pot.y + 0.35, pot.z);
+      spawnParticles(_fxTmpV4, 0xd95f2a, 9, 5.2);
+      spawnParticles(_fxTmpV4, 0x16c65a, 5, 4.0);
       sound.playPotBreak();
       triggerHitmarker(false);
       score += 15;
@@ -4872,6 +5623,7 @@ export default function App() {
     const buffStrip = document.getElementById('buff-strip');
     const hitmarkerEl = document.getElementById('hitmarker');
     const damageVignette = document.getElementById('damage-vignette');
+    const christmasFrostLensEl = document.getElementById('christmas-frost-lens');
     const powerVignette = document.getElementById('power-vignette');
     const pickupFlash = document.getElementById('pickup-flash');
     const reloadIndicator = document.getElementById('reload-indicator');
@@ -4884,6 +5636,40 @@ export default function App() {
 
     let hitmarkerTimeout: number | undefined;
     let alertTimeout: number | undefined;
+    let christmasFrostFlash01 = 0;
+    let christmasFrostFlashTimer: number | undefined;
+    let lastChristmasFrostOpacityStr = '';
+
+    function syncChristmasFrostLens() {
+      if (!christmasFrostLensEl) return;
+      const adminTheme = getUiV4AdminThemeState();
+      const isChristmasActive = adminTheme.unlocked && adminTheme.theme === 'christmas';
+      const opacity = computeChristmasFrostLensOpacity({
+        isChristmasActive,
+        isPlaying: screenStateRef.current === 'playing',
+        hp: player.hp,
+        maxHp: player.maxHp,
+        damageFlash01: christmasFrostFlash01,
+        godMode: cheatConfigRef.current.godMode,
+      });
+      const nextStr = opacity <= 0 ? '0' : String(opacity);
+      if (nextStr !== lastChristmasFrostOpacityStr) {
+        lastChristmasFrostOpacityStr = nextStr;
+        christmasFrostLensEl.style.opacity = nextStr;
+      }
+    }
+
+    function triggerChristmasFrostHitFlash(intensity = 1) {
+      const adminTheme = getUiV4AdminThemeState();
+      if (!adminTheme.unlocked || adminTheme.theme !== 'christmas') return;
+      christmasFrostFlash01 = Math.max(christmasFrostFlash01, intensity);
+      syncChristmasFrostLens();
+      window.clearTimeout(christmasFrostFlashTimer);
+      christmasFrostFlashTimer = window.setTimeout(() => {
+        christmasFrostFlash01 = 0;
+        syncChristmasFrostLens();
+      }, 420);
+    }
 
     function showCenterAlert(msg: string, duration = 2200) {
       if (!centerAlert || !centerAlertText) return;
@@ -4897,6 +5683,39 @@ export default function App() {
       }, duration);
     }
 
+    function createKillFeedWeaponSvg(kind: 'ak47' | 'awm' | 'katana'): SVGSVGElement {
+      const svgNs = 'http://www.w3.org/2000/svg';
+      const svg = document.createElementNS(svgNs, 'svg');
+      svg.setAttribute('viewBox', kind === 'awm' ? '0 0 34 12' : '0 0 30 12');
+      svg.setAttribute('width', kind === 'awm' ? '26' : '22');
+      svg.setAttribute('height', '10');
+      svg.setAttribute('aria-hidden', 'true');
+      svg.setAttribute('class', `kf-gun-svg kf-gun-${kind}`);
+      const path = document.createElementNS(svgNs, 'path');
+      path.setAttribute('fill', 'currentColor');
+      if (kind === 'awm') {
+        // Long sniper barrel + scope silhouette
+        path.setAttribute(
+          'd',
+          'M1 7h6l2-2h11l1-1.5h12v1.6H21l-1 1.4h-4.2l-.7 3.3h-2.1l.4-2.4H8.8L6.2 10H1.6L1 7zm10-4.2h6.8v1.3H11V2.8z'
+        );
+      } else if (kind === 'katana') {
+        // Curved katana blade + snowflake guard + Candy Cane hilt silhouette
+        path.setAttribute(
+          'd',
+          'M1.2 8.9l6.3-1.4-.4-1.7 1.3-.3.3 1.4 1.3-.3-.6-2.5 1.5-.3.6 2.5C17.4 5 23.2 3.3 28.8 1.4c-3.9 3-10.3 5.1-16.8 6.5l.6 2.4-1.5.3-.6-2.4-1.3.3.3 1.3-1.3.3-.4-1.5-6.2 1.4-.4-1.1z'
+        );
+      } else {
+        // AK-47 receiver + curved banana magazine silhouette
+        path.setAttribute(
+          'd',
+          'M1 6.2l3.8-.8 1.6-1.8H19l1.2-1.1h8.8v1.4h-8.2l-1.1 1.1h-3.4l1.1 4.2-2 .5-1.4-3.7H9.6l-1 2.7H6.8l.4-2.3-4.6 1.2L1 6.2z'
+        );
+      }
+      svg.appendChild(path);
+      return svg;
+    }
+
     function addStructuredKillFeed(entry: {
       killerName: string;
       killerTeam: TeamId;
@@ -4905,7 +5724,10 @@ export default function App() {
       victimTeam: TeamId;
       isHeadshot: boolean;
       infernoLegendary?: boolean;
+      candyCaneLegendary?: boolean;
       voidLegendary?: boolean;
+      frostbiteLegendary?: boolean;
+      frostbiteKatanaLegendary?: boolean;
       tempestMythic?: boolean;
       eclipseMythic?: boolean;
       killIconSymbol?: string;
@@ -4919,13 +5741,35 @@ export default function App() {
         'kill-msg structured' +
         (entry.isHeadshot ? ' headshot' : '') +
         (entry.infernoLegendary ? ' inferno-legendary' : '') +
+        (entry.candyCaneLegendary ? ' candy-cane-legendary' : '') +
         (entry.voidLegendary ? ' void-legendary' : '') +
+        (entry.frostbiteLegendary ? ' frostbite-legendary' : '') +
+        (entry.frostbiteKatanaLegendary ? ' frostbite-katana-legendary' : '') +
         (entry.tempestMythic ? ' tempest-mythic' : '') +
         (entry.eclipseMythic ? ' eclipse-mythic' : '');
       div.setAttribute('dir', 'rtl');
       div.setAttribute('data-testid', 'kill-feed-item');
 
-      if (entry.killerBadgeSymbol) {
+      const isChristmasBanner = Boolean(
+        entry.candyCaneLegendary || entry.frostbiteLegendary || entry.frostbiteKatanaLegendary
+      );
+      if (isChristmasBanner) {
+        const rightBracket = document.createElement('span');
+        rightBracket.className = entry.candyCaneLegendary
+          ? 'kf-decor-bracket is-candy-cane'
+          : entry.frostbiteKatanaLegendary
+            ? 'kf-decor-bracket is-frostbite-katana'
+            : 'kf-decor-bracket is-frostbite';
+        rightBracket.setAttribute('dir', 'ltr');
+        rightBracket.textContent = entry.candyCaneLegendary
+          ? '🎄 ✦❯'
+          : entry.frostbiteKatanaLegendary
+            ? '⚔️ ❄️⟫'
+            : '💠 ❄️》';
+        div.appendChild(rightBracket);
+      }
+
+      if (entry.killerBadgeSymbol && !isChristmasBanner) {
         const bSpan = document.createElement('span');
         bSpan.className = 'kf-badge-sym';
         bSpan.style.color = entry.killerBadgeColorHex || '#fbbf24';
@@ -4939,11 +5783,17 @@ export default function App() {
         ? '#fef3c7'
         : entry.tempestMythic
           ? '#ffe4e6'
-          : entry.voidLegendary
-            ? '#a5f3fc'
-            : entry.infernoLegendary
-              ? '#fde68a'
-              : getTeamColor(entry.killerTeam);
+          : entry.candyCaneLegendary
+            ? '#fef08a'
+            : entry.frostbiteKatanaLegendary
+              ? '#fef08a'
+              : entry.frostbiteLegendary
+                ? '#e0f2fe'
+                : entry.voidLegendary
+                  ? '#a5f3fc'
+                  : entry.infernoLegendary
+                    ? '#fde68a'
+                    : getTeamColor(entry.killerTeam);
       killerSpan.textContent = entry.killerName;
 
       const weaponSpan = document.createElement('span');
@@ -4951,28 +5801,54 @@ export default function App() {
         ? 'kf-weapon kf-weapon-eclipse'
         : entry.tempestMythic
           ? 'kf-weapon kf-weapon-mythic'
-          : entry.voidLegendary
-            ? 'kf-weapon kf-weapon-void'
-            : entry.infernoLegendary
-              ? 'kf-weapon kf-weapon-inferno'
-              : 'kf-weapon';
-      weaponSpan.textContent = entry.eclipseMythic
-        ? 'ECLIPSE SPAS-12'
-        : entry.tempestMythic
-          ? 'TEMPEST M249'
-          : entry.voidLegendary
-            ? 'VOID AWM'
-            : entry.infernoLegendary
-              ? 'INFERNO AK'
-              : entry.weaponName;
+          : entry.candyCaneLegendary
+            ? 'kf-weapon kf-weapon-candy-cane'
+            : entry.frostbiteKatanaLegendary
+              ? 'kf-weapon kf-weapon-frostbite-katana'
+              : entry.frostbiteLegendary
+                ? 'kf-weapon kf-weapon-frostbite'
+                : entry.voidLegendary
+                  ? 'kf-weapon kf-weapon-void'
+                  : entry.infernoLegendary
+                    ? 'kf-weapon kf-weapon-inferno'
+                    : 'kf-weapon';
+
+      if (entry.candyCaneLegendary) {
+        weaponSpan.appendChild(createKillFeedWeaponSvg('ak47'));
+        const lbl = document.createElement('span');
+        lbl.textContent = 'AK-47';
+        weaponSpan.appendChild(lbl);
+      } else if (entry.frostbiteLegendary) {
+        weaponSpan.appendChild(createKillFeedWeaponSvg('awm'));
+        const lbl = document.createElement('span');
+        lbl.textContent = 'AWM';
+        weaponSpan.appendChild(lbl);
+      } else if (entry.frostbiteKatanaLegendary) {
+        weaponSpan.appendChild(createKillFeedWeaponSvg('katana'));
+        const lbl = document.createElement('span');
+        lbl.textContent = 'KATANA';
+        weaponSpan.appendChild(lbl);
+      } else {
+        weaponSpan.textContent = entry.eclipseMythic
+          ? 'ECLIPSE SPAS-12'
+          : entry.tempestMythic
+            ? 'TEMPEST M249'
+            : entry.voidLegendary
+              ? 'VOID AWM'
+              : entry.infernoLegendary
+                ? 'INFERNO AK'
+                : entry.weaponName;
+      }
 
       const victimSpan = document.createElement('span');
       victimSpan.className = 'kf-name';
-      victimSpan.style.color = getTeamColor(entry.victimTeam);
+      victimSpan.style.color = isChristmasBanner
+        ? '#f8fafc'
+        : getTeamColor(entry.victimTeam);
       victimSpan.textContent = entry.victimName;
 
       div.appendChild(killerSpan);
-      if (entry.killIconSymbol) {
+      if (entry.killIconSymbol && !isChristmasBanner) {
         const kiSpan = document.createElement('span');
         kiSpan.className = 'kf-custom-icon';
         kiSpan.style.color = entry.killIconColorHex || '#f59e0b';
@@ -4988,6 +5864,22 @@ export default function App() {
         div.appendChild(hsSpan);
       }
       div.appendChild(victimSpan);
+
+      if (isChristmasBanner) {
+        const leftBracket = document.createElement('span');
+        leftBracket.className = entry.candyCaneLegendary
+          ? 'kf-decor-bracket is-candy-cane'
+          : entry.frostbiteKatanaLegendary
+            ? 'kf-decor-bracket is-frostbite-katana'
+            : 'kf-decor-bracket is-frostbite';
+        leftBracket.setAttribute('dir', 'ltr');
+        leftBracket.textContent = entry.candyCaneLegendary
+          ? '❮✦ 🎄'
+          : entry.frostbiteKatanaLegendary
+            ? '⟪❄️ ⚔️'
+            : '《❄️ 💠';
+        div.appendChild(leftBracket);
+      }
 
       killFeed.prepend(div);
       while (killFeed.children.length > KILL_FEED_MAX_ITEMS && killFeed.lastChild) {
@@ -5038,6 +5930,60 @@ export default function App() {
     let lastPowerVigOpacity = '';
     let lastPowerOnCd = false;
     let lastPowerCdStr = '';
+    let lastIsEmptyAmmo = false;
+    let lastIsLowAmmo = false;
+    let lastReloadBarWidthStr = '';
+    function setReloadBarWidth(widthStr: string) {
+      if (reloadBarFill && widthStr !== lastReloadBarWidthStr) {
+        lastReloadBarWidthStr = widthStr;
+        reloadBarFill.style.width = widthStr;
+      }
+    }
+    let lastHudFpsText = '';
+    let lastHudFpsColor = '';
+    let cachedPerfFpsEl: HTMLElement | null = null;
+    let cachedPerfFtEl: HTMLElement | null = null;
+    let cachedPerfCallsEl: HTMLElement | null = null;
+    let cachedPerfTrisEl: HTMLElement | null = null;
+    let cachedPerfParticlesEl: HTMLElement | null = null;
+    let cachedPerfMatsTexEl: HTMLElement | null = null;
+    let cachedPerfMemEl: HTMLElement | null = null;
+    let cachedPerfPingEl: HTMLElement | null = null;
+    let cachedPerfAqEl: HTMLElement | null = null;
+    let lastPerfFpsText = '';
+    let lastPerfFpsColor = '';
+    let lastPerfFtText = '';
+    let lastPerfCallsText = '';
+    let lastPerfTrisText = '';
+    let lastPerfParticlesText = '';
+    let lastPerfMatsTexText = '';
+    let lastPerfMemText = '';
+    let lastPerfPingText = '';
+    let lastPerfAqText = '';
+
+    function ensurePerfProfilerDomCache() {
+      if (!cachedPerfFpsEl || !cachedPerfFpsEl.isConnected) {
+        cachedPerfFpsEl = document.getElementById('perf-fps');
+        cachedPerfFtEl = document.getElementById('perf-ft');
+        cachedPerfCallsEl = document.getElementById('perf-calls');
+        cachedPerfTrisEl = document.getElementById('perf-tris');
+        cachedPerfParticlesEl = document.getElementById('perf-particles');
+        cachedPerfMatsTexEl = document.getElementById('perf-mats-tex');
+        cachedPerfMemEl = document.getElementById('perf-mem');
+        cachedPerfPingEl = document.getElementById('perf-ping');
+        cachedPerfAqEl = document.getElementById('perf-aq');
+        lastPerfFpsText = '';
+        lastPerfFpsColor = '';
+        lastPerfFtText = '';
+        lastPerfCallsText = '';
+        lastPerfTrisText = '';
+        lastPerfParticlesText = '';
+        lastPerfMatsTexText = '';
+        lastPerfMemText = '';
+        lastPerfPingText = '';
+        lastPerfAqText = '';
+      }
+    }
 
     function updateHUD() {
       if (hpBarInner && hpText) {
@@ -5058,6 +6004,7 @@ export default function App() {
           hpText.textContent = nextHpText;
         }
       }
+      syncChristmasFrostLens();
 
       if (armorBarInner && armorText) {
         const armPct = Math.max(0, (player.armor / player.maxArmor) * 100);
@@ -5078,16 +6025,20 @@ export default function App() {
         let nextMagStr: string;
         let nextMagColor: string;
         let nextResStr: string;
+        let isEmptyAmmo = false;
+        let isLowAmmo = false;
         if (w.isMelee) {
           nextMagStr = '∞';
           nextMagColor = '#ffffff';
           nextResStr = 'MELEE';
         } else {
-          nextMagStr = cheatConfigRef.current.infiniteAmmo ? '∞' : String(w.mag);
-          nextMagColor = w.mag === 0 && !cheatConfigRef.current.infiniteAmmo ? '#ff2e4c' : '#ffffff';
           const isInfAmmo =
             cheatConfigRef.current.infiniteAmmo ||
             (playModeRef.current === 'training' && trainingConfigRef.current.infiniteAmmo);
+          nextMagStr = isInfAmmo ? '∞' : String(w.mag);
+          isEmptyAmmo = !isInfAmmo && w.mag === 0;
+          isLowAmmo = !isInfAmmo && w.mag > 0 && w.mag <= Math.max(1, Math.ceil(w.magSize * 0.25));
+          nextMagColor = isEmptyAmmo ? '#ff2e4c' : isLowAmmo ? '#fbbf24' : '#ffffff';
           nextResStr = isInfAmmo ? '/ ∞' : '/ ' + w.reserve;
         }
         if (nextMagStr !== lastAmmoMagStr) {
@@ -5097,6 +6048,14 @@ export default function App() {
         if (nextMagColor !== lastAmmoMagColor) {
           lastAmmoMagColor = nextMagColor;
           ammoMagEl.style.color = nextMagColor;
+        }
+        if (isEmptyAmmo !== lastIsEmptyAmmo) {
+          lastIsEmptyAmmo = isEmptyAmmo;
+          ammoMagEl.classList.toggle('is-empty-ammo', isEmptyAmmo);
+        }
+        if (isLowAmmo !== lastIsLowAmmo) {
+          lastIsLowAmmo = isLowAmmo;
+          ammoMagEl.classList.toggle('is-low-ammo', isLowAmmo);
         }
         if (nextResStr !== lastAmmoResStr) {
           lastAmmoResStr = nextResStr;
@@ -5233,7 +6192,7 @@ export default function App() {
       }
     }
 
-    function getCurrentSightMode() {
+    function getCurrentResolvedView() {
       const w = WEAPONS[currentWeaponIdx];
       const activeEq = getGameplayEquipped();
       const hasEclipseShotgunSkin =
@@ -5242,10 +6201,16 @@ export default function App() {
       const hasTempestLmgSkin =
         ogFeaturesRef.current.skinsAndCollection &&
         activeEq.m249_skin === MYTHIC_M249_ID;
-      return resolveActiveSightMode({
+      return resolvePlayerView({
         isPlaying: screenStateRef.current === 'playing' || screenStateRef.current === 'paused',
+        isMatchOver: Boolean(peerManager.getRoom()?.roundPhase === 'match_over'),
         isSpectating: isLocalSpectating,
-        isADS: isADS && !isReloading,
+        isDead: player.hp <= 0,
+        isADS,
+        isEmoting: localEmoteActive,
+        emoteId: localEmoteId,
+        isReloading,
+        isSwitchingWeapon: switchAnim > 0.12,
         weaponId: w ? w.id : '',
         isMelee: Boolean(w?.isMelee),
         userCrosshairVisible: crosshairVisible,
@@ -5255,26 +6220,60 @@ export default function App() {
       });
     }
 
+    function getCurrentSightMode() {
+      return getCurrentResolvedView().sightMode;
+    }
+
+    let cachedChEl: HTMLElement | null = null;
+    let cachedChTopEl: HTMLElement | null = null;
+    let cachedChBotEl: HTMLElement | null = null;
+    let cachedChLeftEl: HTMLElement | null = null;
+    let cachedChRightEl: HTMLElement | null = null;
+    let lastChDisplay = '';
+    let lastChOpacity = '';
+    let lastChGapQ = -1;
+
     function updateCrosshairVisual() {
-      const ch = document.getElementById('crosshair');
+      if (!cachedChEl || !cachedChEl.isConnected) {
+        cachedChEl = document.getElementById('crosshair');
+        cachedChTopEl = document.getElementById('ch-top');
+        cachedChBotEl = document.getElementById('ch-bot');
+        cachedChLeftEl = document.getElementById('ch-left');
+        cachedChRightEl = document.getElementById('ch-right');
+        lastChDisplay = '';
+        lastChOpacity = '';
+        lastChGapQ = -1;
+      }
+      const ch = cachedChEl;
       if (!ch) return;
       const w = WEAPONS[currentWeaponIdx];
       const sightMode = getCurrentSightMode();
       if (!w || !sightMode.showCrosshair) {
-        ch.style.display = 'none';
+        if (lastChDisplay !== 'none') {
+          lastChDisplay = 'none';
+          ch.style.display = 'none';
+        }
         return;
       }
-      ch.style.display = 'block';
-      ch.style.opacity = w.isMelee ? '0.4' : '0.88';
+      if (lastChDisplay !== 'block') {
+        lastChDisplay = 'block';
+        ch.style.display = 'block';
+      }
+      const nextOp = w.isMelee ? '0.4' : '0.88';
+      if (lastChOpacity !== nextOp) {
+        lastChOpacity = nextOp;
+        ch.style.opacity = nextOp;
+      }
       const gap = Math.min(26, 8 + crosshairBloom * 135);
-      const topEl = document.getElementById('ch-top');
-      const botEl = document.getElementById('ch-bot');
-      const leftEl = document.getElementById('ch-left');
-      const rightEl = document.getElementById('ch-right');
-      if (topEl) topEl.style.transform = `translate(-50%, ${-gap - 7}px)`;
-      if (botEl) botEl.style.transform = `translate(-50%, ${gap}px)`;
-      if (leftEl) leftEl.style.transform = `translate(${-gap - 7}px, -50%)`;
-      if (rightEl) rightEl.style.transform = `translate(${gap}px, -50%)`;
+      const gapQ = Math.round(gap * 20);
+      if (gapQ !== lastChGapQ) {
+        lastChGapQ = gapQ;
+        const qGap = gapQ / 20;
+        if (cachedChTopEl) cachedChTopEl.style.transform = `translate(-50%, ${-qGap - 7}px)`;
+        if (cachedChBotEl) cachedChBotEl.style.transform = `translate(-50%, ${qGap}px)`;
+        if (cachedChLeftEl) cachedChLeftEl.style.transform = `translate(${-qGap - 7}px, -50%)`;
+        if (cachedChRightEl) cachedChRightEl.style.transform = `translate(${qGap}px, -50%)`;
+      }
     }
 
     function drawRadar() {
@@ -5292,11 +6291,12 @@ export default function App() {
 
       radarCtx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
       radarCtx.lineWidth = 1;
-      [22, 44].forEach((r) => {
-        radarCtx.beginPath();
-        radarCtx.arc(cx, cy, r, 0, Math.PI * 2);
-        radarCtx.stroke();
-      });
+      radarCtx.beginPath();
+      radarCtx.arc(cx, cy, 22, 0, Math.PI * 2);
+      radarCtx.stroke();
+      radarCtx.beginPath();
+      radarCtx.arc(cx, cy, 44, 0, Math.PI * 2);
+      radarCtx.stroke();
 
       radarCtx.save();
       radarCtx.translate(cx, cy);
@@ -5311,17 +6311,19 @@ export default function App() {
         radarCtx.fillRect(rx - (b.w * scale) / 2, rz - (b.d * scale) / 2, b.w * scale, b.d * scale);
       }
 
-      pickups.forEach((p) => {
-        if (!p.active) return;
+      for (let i = 0; i < pickups.length; i++) {
+        const p = pickups[i];
+        if (!p.active) continue;
         const rx = (p.x - player.pos.x) * scale;
         const rz = (p.z - player.pos.z) * scale;
-        if (rx * rx + rz * rz > 55 * 55) return;
+        if (rx * rx + rz * rz > 55 * 55) continue;
         radarCtx.fillStyle = p.type === 'hp' ? '#00e676' : p.type === 'armor' ? '#38bdf8' : '#c084fc';
         radarCtx.fillRect(rx - 2, rz - 2, 4, 4);
-      });
+      }
 
-      enemies.forEach((e) => {
-        if (!e.alive) return;
+      for (let i = 0; i < enemies.length; i++) {
+        const e = enemies[i];
+        if (!e.alive) continue;
         const rx = (e.root.position.x - player.pos.x) * scale;
         const rz = (e.root.position.z - player.pos.z) * scale;
         const dist = Math.hypot(rx, rz);
@@ -5331,11 +6333,12 @@ export default function App() {
         radarCtx.beginPath();
         radarCtx.arc(Math.cos(ang) * clampDist, Math.sin(ang) * clampDist, dist > 52 ? 2.8 : 3.8, 0, Math.PI * 2);
         radarCtx.fill();
-      });
+      }
       const nowMs = Date.now();
       if (activeTeamPings.length > 0) {
         activeTeamPings = pruneExpiredTeamSignals(activeTeamPings, nowMs);
-        activeTeamPings.forEach((tp) => {
+        for (let i = 0; i < activeTeamPings.length; i++) {
+          const tp = activeTeamPings[i];
           const rx = (tp.x - player.pos.x) * scale;
           const rz = (tp.z - player.pos.z) * scale;
           const dist = Math.hypot(rx, rz);
@@ -5353,12 +6356,12 @@ export default function App() {
           radarCtx.lineWidth = 1.2;
           radarCtx.strokeRect(-4.5 * pulse, -4.5 * pulse, 9 * pulse, 9 * pulse);
           radarCtx.restore();
-        });
+        }
       }
       radarCtx.restore();
 
-      // Project active team pings onto minimal HUD screen coordinates (zero work when none active)
-      if (activeTeamPings.length > 0 || lastProjectedPingCount > 0) {
+      // Project active team pings onto minimal HUD screen coordinates (dirty-checked; zero React churn)
+      if (activeTeamPings.length > 0 || lastProjectedPingKey !== '') {
         const nextProjected: Array<{
           id: string;
           senderName: string;
@@ -5389,8 +6392,11 @@ export default function App() {
             offscreen,
           });
         }
-        lastProjectedPingCount = nextProjected.length;
-        setProjectedTeamPings(nextProjected);
+        const nextProjectedKey = computeProjectedPingStateKey(nextProjected);
+        if (nextProjectedKey !== lastProjectedPingKey) {
+          lastProjectedPingKey = nextProjectedKey;
+          setProjectedTeamPings(nextProjected);
+        }
       }
 
       radarCtx.fillStyle = 'rgba(0, 240, 255, 0.14)';
@@ -5419,7 +6425,12 @@ export default function App() {
       const indices = loadoutRef.current
         .map((id) => WEAPONS.findIndex((w) => w.id === id))
         .filter((i) => i >= 0);
-      return indices.length > 0 ? indices : [0, 2, 5];
+      const baseIndices = indices.length > 0 ? indices : [0, 2, 5];
+      if (playModeRef.current === 'campaign' && !peerManager.getRoom()) {
+        const sniperIdx = WEAPONS.findIndex((w) => w.id === 'sniper');
+        return resolveOfflineModeWeaponIndices(offlineGameModeRef.current, baseIndices, sniperIdx);
+      }
+      return baseIndices;
     }
 
     function isWeaponAllowed(idx: number): boolean {
@@ -5427,6 +6438,9 @@ export default function App() {
       if (!wId) return false;
       if (playModeRef.current === 'training') {
         return Boolean(trainingConfigRef.current.enabledWeapons[wId]);
+      }
+      if (playModeRef.current === 'campaign' && !peerManager.getRoom() && offlineGameModeRef.current === 'sniper') {
+        return wId === 'sniper';
       }
       return loadoutRef.current.includes(wId);
     }
@@ -5436,12 +6450,18 @@ export default function App() {
     let prevTempestSight = false;
     function syncSniperScopeState() {
       const w = WEAPONS[currentWeaponIdx];
-      const sightMode = getCurrentSightMode();
+      const view = getCurrentResolvedView();
+      const sightMode = view.sightMode;
 
       if (sightMode.showSniperScope2D !== prevSniperScoped) {
         prevSniperScoped = sightMode.showSniperScope2D;
-        if (ogFeaturesRef.current.skinsAndCollection && getGameplayEquipped().sniper_skin === LEGENDARY_SNIPER_ID) {
-          sound.playVoidScopeToggle(sightMode.showSniperScope2D);
+        if (ogFeaturesRef.current.skinsAndCollection) {
+          const equippedSn = getGameplayEquipped().sniper_skin;
+          if (equippedSn === LEGENDARY_SNIPER_ID) {
+            sound.playVoidScopeToggle(sightMode.showSniperScope2D);
+          } else if (equippedSn === LEGENDARY_SNIPER_CHRISTMAS_ID) {
+            sound.playFrostbiteScopeToggle(sightMode.showSniperScope2D);
+          }
         }
       }
       setIsSniperScoped(sightMode.showSniperScope2D);
@@ -5458,8 +6478,11 @@ export default function App() {
       }
       setIsTempestAdsSight(sightMode.showTempestSight2D);
 
+      if (screenStateRef.current === 'playing' || screenStateRef.current === 'paused') {
+        weaponPivot.visible = view.showWeaponPivot;
+      }
       if (w) {
-        w.model.group.visible = !sightMode.hideFirstPersonWeapon3D;
+        w.model.group.visible = view.showWeaponModel;
       }
       eclipseShotgunModel?.setOpticVisible(!sightMode.hideEclipseRailOptic3D);
       tempestLmgModel?.setOpticVisible(!sightMode.hideTempestRailOptic3D);
@@ -5495,7 +6518,7 @@ export default function App() {
         tempestLmgModel?.applyCinematicReload(0);
         eclipseShotgunModel?.applyCinematicReload(0);
         if (reloadIndicator) reloadIndicator.style.display = 'none';
-        if (reloadBarFill) reloadBarFill.style.width = '0%';
+        setReloadBarWidth('0%');
         WEAPONS.forEach((w) => {
           if (w.model.mag) {
             w.model.mag.position.y = 0;
@@ -5516,12 +6539,15 @@ export default function App() {
       cancelLocalMythicEmote(true);
       localInspectProgress = -1;
       const switched = idx !== currentWeaponIdx;
+      const swReset = resetViewOnWeaponSwitch();
+      if (switched || WEAPONS[idx].isMelee) {
+        isADS = swReset.isADS;
+        if (swReset.shouldClearAdsButton) {
+          document.getElementById('btn-ads')?.classList.remove('active-ads');
+        }
+      }
       currentWeaponIdx = idx;
       setActiveWeaponIdx(idx);
-      if (WEAPONS[idx].isMelee) {
-        isADS = false;
-        document.getElementById('btn-ads')?.classList.remove('active-ads');
-      }
       katanaSlashTimer = 0;
       switchAnim = 1.0;
 
@@ -5535,6 +6561,19 @@ export default function App() {
       if (switched) {
         fireCooldown = 0;
         sound.playWeaponSwitch();
+        if (
+          ogFeaturesRef.current.skinsAndCollection &&
+          WEAPONS[idx]?.id === 'lmg' &&
+          getGameplayEquipped().m249_skin === EPIC_M249_SAKURA_ID
+        ) {
+          sound.playSakuraAnimeChime('equip');
+        } else if (
+          ogFeaturesRef.current.skinsAndCollection &&
+          WEAPONS[idx]?.id === 'katana' &&
+          getGameplayEquipped().katana_skin === LEGENDARY_KATANA_CHRISTMAS_ID
+        ) {
+          sound.playFrostbiteKatanaEquip();
+        }
         advanceTutorialFromGame('reloading', 1, sound);
         advanceQuickTutorialStep('switch', 1);
       }
@@ -5568,8 +6607,15 @@ export default function App() {
       cancelLocalMythicEmote(true);
       syncSniperScopeState();
       if (reloadIndicator) reloadIndicator.style.display = 'flex';
-      if (reloadBarFill) reloadBarFill.style.width = '0%';
+      setReloadBarWidth('0%');
       sound.playReload();
+      if (
+        ogFeaturesRef.current.skinsAndCollection &&
+        w.id === 'lmg' &&
+        getGameplayEquipped().m249_skin === EPIC_M249_SAKURA_ID
+      ) {
+        sound.playSakuraAnimeChime('reload');
+      }
       advanceTutorialFromGame('reloading', 1, sound);
       advanceQuickTutorialStep('reload', 1);
     }
@@ -5578,9 +6624,9 @@ export default function App() {
 
     // Check unobstructed line-of-sight from camera to target point (prevents Aim Assist through walls)
     function hasLineOfSightToPoint(targetX: number, targetY: number, targetZ: number): boolean {
-      const targetVec = new THREE.Vector3(targetX, targetY, targetZ);
-      const toTarget = targetVec.clone().sub(camera.position);
-      const dist = toTarget.length();
+      _losTargetVec.set(targetX, targetY, targetZ);
+      _losToTarget.subVectors(_losTargetVec, camera.position);
+      const dist = _losToTarget.length();
       if (dist <= 0.25) return true;
 
       // 1. Exact 3D Slab Ray-AABB check against all map wallColliders
@@ -5599,10 +6645,11 @@ export default function App() {
       }
 
       // 2. Three.js Raycaster check against all 3D environment meshes (including nested groups)
-      toTarget.normalize();
-      shootRaycaster.set(camera.position, toTarget);
+      _losToTarget.multiplyScalar(1 / dist);
+      shootRaycaster.set(camera.position, _losToTarget);
       shootRaycaster.far = Math.max(0.1, dist - 0.35);
-      const blockers = shootRaycaster.intersectObjects(shootableEnvironment, true);
+      _losHitsScratch.length = 0;
+      const blockers = shootRaycaster.intersectObjects(shootableEnvironment, true, _losHitsScratch);
       for (let i = 0; i < blockers.length; i++) {
         const obj = blockers[i].object;
         // Ignore small destructible pots when checking wall occlusion
@@ -5640,6 +6687,10 @@ export default function App() {
       if (ogFeaturesRef.current.hitSound) {
         sound.playHitmarker(effectiveHeadshot);
       }
+      if (effectiveHeadshot && christmasGameplayFx.isEnabled()) {
+        sound.playChristmasHeadshotBell();
+        christmasGameplayFx.popBotSantaHat(enemy, _shotDir.lengthSq() > 0.001 ? _shotDir : undefined);
+      }
       spawnParticles(hitPoint, effectiveHeadshot ? 0xffdd00 : 0xff2e4c, effectiveHeadshot ? 12 : 7, 6);
 
       if (enemy.hp <= 0) {
@@ -5657,10 +6708,13 @@ export default function App() {
           : {};
         const activeWeaponId = WEAPONS[currentWeaponIdx]?.id || 'ak47';
         const isInfernoKill = isInfernoReaperKill(activeWeaponId, localOnlineCos);
+        const isCandyCaneKill = isCandyCaneSovereignKill(activeWeaponId, localOnlineCos);
         const isVoidKill = isVoidPiercerKill(activeWeaponId, localOnlineCos);
+        const isFrostbiteKill = isFrostbiteSovereignKill(activeWeaponId, localOnlineCos);
         const isTempestKill = isTempestAegisKill(activeWeaponId, localOnlineCos);
         const isEclipseKill = isEclipseBreacherKill(activeWeaponId, localOnlineCos);
         const isSakuraKill = isSakuraKatanaKill(activeWeaponId, localOnlineCos);
+        const isFrostbiteKatana = isFrostbiteKatanaKill(activeWeaponId, localOnlineCos);
         const isNovaRpgKill = isNovaDragonRpgKill(activeWeaponId, localOnlineCos);
         if (isInfernoKill) {
           const fxCfg = getInfernoFxConfig();
@@ -5672,6 +6726,21 @@ export default function App() {
           infernoVfxPool.spawnKillBurst(_fxTmpV2, effectiveHeadshot, fxCfg.scale, fxCfg.disabled);
           sound.playInfernoKill(effectiveHeadshot);
           triggerInfernoEdgeFlashRef.current(effectiveHeadshot);
+        } else if (isCandyCaneKill) {
+          const fxCfg = getInfernoFxConfig();
+          _fxTmpV2.set(
+            enemy.root.position.x,
+            enemy.root.position.y + 1.15 * enemy.cfg.scale,
+            enemy.root.position.z
+          );
+          candyCaneVfxPool.spawnCandyCaneKillBurst(
+            _fxTmpV2,
+            effectiveHeadshot,
+            Math.max(0.8, fxCfg.scale),
+            fxCfg.disabled,
+            enemy.root.position.y
+          );
+          sound.playCandyCaneKill(effectiveHeadshot);
         } else if (isVoidKill) {
           const fxCfg = getInfernoFxConfig();
           _fxTmpV2.set(
@@ -5682,6 +6751,44 @@ export default function App() {
           voidVfxPool.spawnGravityKill(_fxTmpV2, effectiveHeadshot, fxCfg.scale, fxCfg.disabled);
           sound.playVoidPiercerKill(effectiveHeadshot);
           triggerVoidEdgeFlashRef.current(effectiveHeadshot);
+        } else if (isFrostbiteKill) {
+          const fxCfg = getInfernoFxConfig();
+          enemy.hitFlash = 0;
+          enemy.frostFreezeTimer = FROSTBITE_FREEZE_PHASE_SEC;
+          enemy.bodyMat.emissive.setHex(0x38bdf8);
+          _fxTmpV2.set(
+            enemy.root.position.x,
+            enemy.root.position.y + 1.15 * enemy.cfg.scale,
+            enemy.root.position.z
+          );
+          frostbiteVfxPool.spawnFrostShatterKill(
+            _fxTmpV2,
+            effectiveHeadshot,
+            Math.max(0.85, fxCfg.scale),
+            fxCfg.disabled,
+            enemy.root.position.y
+          );
+          sound.playFrostbiteShatterKill(effectiveHeadshot);
+          triggerFrostbiteEdgeFlashRef.current(effectiveHeadshot);
+        } else if (isFrostbiteKatana) {
+          const fxCfg = getInfernoFxConfig();
+          enemy.hitFlash = 0;
+          enemy.frostFreezeTimer = FROSTBITE_KATANA_FREEZE_PHASE_SEC;
+          enemy.bodyMat.emissive.setHex(0x38bdf8);
+          _fxTmpV2.set(
+            enemy.root.position.x,
+            enemy.root.position.y + 1.15 * enemy.cfg.scale,
+            enemy.root.position.z
+          );
+          frostbiteKatanaVfxPool.spawnFrostShatterKill(
+            _fxTmpV2,
+            effectiveHeadshot,
+            Math.max(0.85, fxCfg.scale),
+            fxCfg.disabled,
+            enemy.root.position.y
+          );
+          sound.playFrostbiteKatanaKill(effectiveHeadshot);
+          triggerFrostbiteEdgeFlashRef.current(effectiveHeadshot);
         } else if (isSakuraKill) {
           const fxCfg = getInfernoFxConfig();
           _fxTmpV2.set(
@@ -5736,7 +6843,10 @@ export default function App() {
         } else {
           sound.playKillConfirm(effectiveHeadshot);
         }
-        grantKillSpinProgressRef.current(1);
+        grantKillSpinProgressRef.current(1, {
+          offlineCampaign: playModeRef.current === 'campaign',
+          isHeadshot: effectiveHeadshot,
+        });
         const killIconMeta = getCosmeticItem(localOnlineCos.ki);
         const badgeMeta = getCosmeticItem(localOnlineCos.nb);
         const myTeam = peerManager.getLocalTeam();
@@ -5748,7 +6858,10 @@ export default function App() {
           victimTeam: myTeam === 'alpha' ? 'bravo' : 'alpha',
           isHeadshot: effectiveHeadshot,
           infernoLegendary: isInfernoKill,
+          candyCaneLegendary: isCandyCaneKill,
           voidLegendary: isVoidKill,
+          frostbiteLegendary: isFrostbiteKill,
+          frostbiteKatanaLegendary: isFrostbiteKatana,
           tempestMythic: isTempestKill,
           eclipseMythic: isEclipseKill,
           killIconSymbol: isEclipseKill
@@ -5787,12 +6900,12 @@ export default function App() {
       const hitY =
         targetBot.root.position.y +
         (bodyPart === 'head' ? 1.72 : bodyPart === 'limbs' ? 0.45 : 1.18) * targetBot.cfg.scale;
-      const hitPt = new THREE.Vector3(targetBot.root.position.x, hitY, targetBot.root.position.z);
-      damageEnemy(targetBot, w.damage, w.headMult, hitPt, bodyPart === 'head', bodyPart);
+      _fxTmpV4.set(targetBot.root.position.x, hitY, targetBot.root.position.z);
+      damageEnemy(targetBot, w.damage, w.headMult, _fxTmpV4, bodyPart === 'head', bodyPart);
     };
 
     function collectAimAssistTargets(preferHeadshot = false) {
-      const targets: Array<{ id: string; x: number; y: number; z: number; visible: boolean }> = [];
+      _aimAssistTargetsScratch.length = 0;
       for (let i = 0; i < enemies.length; i++) {
         const e = enemies[i];
         if (!e.alive) continue;
@@ -5800,7 +6913,7 @@ export default function App() {
         const vis = hasLineOfSightToPoint(e.root.position.x, ty, e.root.position.z);
         e.visibleToPlayer = vis;
         if (vis) {
-          targets.push({ id: `bot-${i}`, x: e.root.position.x, y: ty, z: e.root.position.z, visible: true });
+          pushAimAssistTarget(`bot-${i}`, e.root.position.x, ty, e.root.position.z);
         }
       }
 
@@ -5820,17 +6933,16 @@ export default function App() {
             tmpAimAssistWorldPos.z
           );
           if (vis) {
-            targets.push({
-              id: `remote-${rPid}`,
-              x: tmpAimAssistWorldPos.x,
-              y: tmpAimAssistWorldPos.y,
-              z: tmpAimAssistWorldPos.z,
-              visible: true,
-            });
+            pushAimAssistTarget(
+              `remote-${rPid}`,
+              tmpAimAssistWorldPos.x,
+              tmpAimAssistWorldPos.y,
+              tmpAimAssistWorldPos.z
+            );
           }
         });
       }
-      return targets;
+      return _aimAssistTargetsScratch;
     }
 
     function applyAimAssistSnap() {
@@ -5911,6 +7023,10 @@ export default function App() {
         }
       }
 
+      if (localEmoteActive) {
+        cancelLocalMythicEmote(true);
+      }
+
       applyAimAssistSnap();
 
       if (w.isMelee) {
@@ -5918,58 +7034,77 @@ export default function App() {
         fireCooldown = w.fireRate * fireRateScale;
         katanaSlashTimer = 0.34;
         katanaSlashDir *= -1;
-        const isSakuraEquipped =
-          ogFeaturesRef.current.skinsAndCollection &&
-          getGameplayEquipped().katana_skin === LEGENDARY_KATANA_ID;
-        if (isSakuraEquipped) {
+        const equippedKatanaSkin = ogFeaturesRef.current.skinsAndCollection
+          ? getGameplayEquipped().katana_skin
+          : null;
+        const isSakuraEquipped = equippedKatanaSkin === LEGENDARY_KATANA_ID;
+        const isFrostbiteKatanaEquipped = equippedKatanaSkin === LEGENDARY_KATANA_CHRISTMAS_ID;
+        if (isFrostbiteKatanaEquipped) {
+          sound.playFrostbiteKatanaSlash(false);
+          frostbiteKatanaModel?.triggerSlash();
+          const fxCfg = getInfernoFxConfig();
+          _fxTmpV1.set(0, 0, -1).applyQuaternion(camera.quaternion);
+          frostbiteKatanaVfxPool.spawnFrostSlashArc(
+            camera.position,
+            _fxTmpV1,
+            camera.quaternion,
+            katanaSlashDir,
+            Math.max(0.8, fxCfg.scale),
+            fxCfg.disabled
+          );
+        } else if (isSakuraEquipped) {
           sound.playSakuraKatanaSlash();
           sakuraKatanaModel?.triggerSlash();
+          spawnKatanaArc(true);
         } else {
           sound.playWeaponShotById(w.id);
+          spawnKatanaArc(false);
         }
-        spawnKatanaArc(isSakuraEquipped);
         recoilPos.z += 0.04;
         screenShake = Math.max(screenShake, 0.01);
         advanceTutorialFromGame('shooting', 1, sound);
 
-        const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
-        const slashEnd = camera.position.clone().addScaledVector(forward, 3.2);
-        sendOnlineShoot(currentWeaponIdx, camera.position, slashEnd);
+        _fxTmpV1.set(0, 0, -1).applyQuaternion(camera.quaternion);
+        _fxTmpV2.copy(camera.position).addScaledVector(_fxTmpV1, 3.2);
+        sendOnlineShoot(currentWeaponIdx, camera.position, _fxTmpV2);
 
         let hitAny = false;
-        enemies.forEach((e) => {
-          if (!e.alive) return;
-          const enemyCenter = e.root.position.clone().add(new THREE.Vector3(0, 1.25 * e.cfg.scale, 0));
-          const toEnemy = enemyCenter.clone().sub(camera.position);
-          const dist = toEnemy.length();
+        for (let ei = 0; ei < enemies.length; ei++) {
+          const e = enemies[ei];
+          if (!e.alive) continue;
+          _fxTmpV3.set(e.root.position.x, e.root.position.y + 1.25 * e.cfg.scale, e.root.position.z);
+          _fxTmpV4.subVectors(_fxTmpV3, camera.position);
+          const dist = _fxTmpV4.length();
           if (dist < 3.8) {
-            toEnemy.normalize();
-            if (forward.dot(toEnemy) > 0.35) {
-              shootRaycaster.set(camera.position, toEnemy);
-              const wallHits = shootRaycaster.intersectObjects(shootableEnvironment, false);
+            if (dist > 0.0001) _fxTmpV4.multiplyScalar(1 / dist);
+            if (_fxTmpV1.dot(_fxTmpV4) > 0.35) {
+              shootRaycaster.set(camera.position, _fxTmpV4);
+              shootRaycaster.far = 3.8;
+              _shootHitsScratch.length = 0;
+              const wallHits = shootRaycaster.intersectObjects(shootableEnvironment, false, _shootHitsScratch);
               if (!wallHits.length || wallHits[0].distance > dist) {
                 const isCrit = Math.abs(camera.position.y - (e.root.position.y + 1.75)) < 0.55;
-                damageEnemy(e, w.damage, w.headMult, enemyCenter, isCrit);
+                damageEnemy(e, w.damage, w.headMult, _fxTmpV3, isCrit);
                 hitAny = true;
               }
             }
           }
-        });
+        }
 
         // Katana melee hit check against online players (respecting Friendly Fire OFF)
         if (activeRoom) {
           const myTeam = peerManager.getLocalTeam();
-          const meleeEnd = camera.position.clone().addScaledVector(forward, 3.5);
-          sendOnlineShoot(currentWeaponIdx, camera.position, meleeEnd);
+          _fxTmpV2.copy(camera.position).addScaledVector(_fxTmpV1, 3.5);
+          sendOnlineShoot(currentWeaponIdx, camera.position, _fxTmpV2);
           remoteOperators.forEach((op, rPid) => {
             const targetPlayer = activeRoom.players.find((p) => p.id === rPid);
             if (!targetPlayer || (isRoundBasedMode(activeRoom.mode) && !targetPlayer.alive)) return;
-            const opCenter = op.root.position.clone().add(new THREE.Vector3(0, 1.25, 0));
-            const toOp = opCenter.clone().sub(camera.position);
-            const dist = toOp.length();
+            _fxTmpV3.set(op.root.position.x, op.root.position.y + 1.25, op.root.position.z);
+            _fxTmpV4.subVectors(_fxTmpV3, camera.position);
+            const dist = _fxTmpV4.length();
             if (dist < 3.8) {
-              toOp.normalize();
-              if (forward.dot(toOp) > 0.35) {
+              if (dist > 0.0001) _fxTmpV4.multiplyScalar(1 / dist);
+              if (_fxTmpV1.dot(_fxTmpV4) > 0.35) {
                 if (
                   !canDamagePlayer(
                     activeRoom.mode,
@@ -5988,7 +7123,7 @@ export default function App() {
                 }
                 const isCrit = Math.abs(camera.position.y - (op.root.position.y + 1.75)) < 0.55;
                 const dmg = Math.round(w.damage * (isCrit ? w.headMult : 1.0));
-                spawnParticles(opCenter, 0x991111, 8, 5);
+                spawnParticles(_fxTmpV3, 0x991111, 8, 5);
                 triggerHitmarker(isCrit);
                 if (ogFeaturesRef.current.hitSound) {
                   sound.playHitmarker(isCrit);
@@ -6000,13 +7135,18 @@ export default function App() {
           });
         }
 
-        pots.forEach((pot) => {
-          if (!pot.alive) return;
+        for (let pi = 0; pi < pots.length; pi++) {
+          const pot = pots[pi];
+          if (!pot.alive) continue;
           const dist = Math.hypot(pot.x - camera.position.x, pot.z - camera.position.z);
           if (dist < 3.2) destroyPot(pot);
-        });
+        }
         if (hitAny) {
-          sound.playSwordHit();
+          if (isFrostbiteKatanaEquipped) {
+            sound.playFrostbiteKatanaSlash(true);
+          } else {
+            sound.playSwordHit();
+          }
           screenShake = Math.max(screenShake, 0.025);
         }
         return;
@@ -6039,12 +7179,17 @@ export default function App() {
         ? toOnlineSyncedCosmetics(getGameplayEquipped())
         : {};
       const isLocalVoidShot = w.id === 'sniper' && localShotCos.sn === LEGENDARY_SNIPER_ID;
+      const isLocalFrostbiteShot =
+        w.id === 'sniper' && localShotCos.sn === LEGENDARY_SNIPER_CHRISTMAS_ID;
       const isLocalTempestShot = w.id === 'lmg' && localShotCos.m249 === MYTHIC_M249_ID;
       const isLocalEclipseShot = w.id === 'shotgun' && localShotCos.sg === MYTHIC_SHOTGUN_ID;
       const isLocalNovaRpgShot = w.id === 'rpg' && localShotCos.rpg === LEGENDARY_RPG_ID;
       if (isLocalVoidShot) {
         sound.playVoidPiercerShot();
         voidSniperModel?.triggerShotPulse();
+      } else if (isLocalFrostbiteShot) {
+        sound.playFrostbiteShot();
+        frostbiteSniperModel?.triggerShotPulse();
       } else if (isLocalTempestShot) {
         tempestLmgModel?.triggerShot();
         sound.playWeaponShotById(w.id);
@@ -6059,6 +7204,9 @@ export default function App() {
       } else {
         if (w.id === 'ak47' && infernoAkModel?.group.visible) {
           infernoAkModel.triggerShot();
+        } else if (w.id === 'ak47' && candyCaneAkModel?.group.visible) {
+          candyCaneAkModel.triggerShot();
+          candyCaneShotSeq += 1;
         }
         sound.playWeaponShotById(w.id);
       }
@@ -6070,7 +7218,7 @@ export default function App() {
         : resolveEffectiveMuzzleFlashColorInt(w.id, localShotCos);
       const localTracerColorHex = isLocalTempestShot
         ? resolveTempestRainbowColorInt(shotNowSec * 0.72 + tempestHeatNow * 0.5)
-        : resolveEffectiveTracerColorInt(w.id, localShotCos);
+        : resolveEffectiveTracerColorInt(w.id, localShotCos, candyCaneShotSeq);
       const animProfile = getWeaponAnimProfile(w.id);
       flashMat.color.setHex(localMuzzleColorHex);
       muzzleFlashGroup.position.copy(w.model.muzzlePos);
@@ -6099,9 +7247,20 @@ export default function App() {
         if (allow > 0) {
           infernoVfxPool.spawnFiringEmbers(worldMuzzle, shotFxCfg.scale, false);
         }
+      } else if (
+        w.id === 'ak47' &&
+        localShotCos.ak === LEGENDARY_AK47_CHRISTMAS_ID &&
+        !shotFxCfg.disabled
+      ) {
+        const allow = computeRemainingParticleAllowance(
+          getTotalActiveParticles(),
+          5,
+          resolveParticleCap(gfx.preset, batterySaverRef.current)
+        );
+        if (allow > 0) {
+          candyCaneVfxPool.spawnMuzzleFrostSparks(worldMuzzle, shotFxCfg.scale, false);
+        }
       }
-      // Zero dynamic PointLight for skin/VFX effects (rely on lightweight additive muzzle flash mesh)
-      muzzlePointLight.intensity = 0;
 
       const mountFactor = isCornerMounted ? 0.55 : 1.0;
       const recBuff = cheats.zeroRecoil ? 0.0 : (adrenalineTimer > 0 ? 0.45 : 1.0) * mountFactor;
@@ -6136,7 +7295,7 @@ export default function App() {
       const pelletCount = w.pellets || 1;
       const maxRayDist = w.id === 'sniper' || w.id === 'rpg' ? 175 : w.id === 'shotgun' ? 52 : 130;
       const lastEndPoint = _lastEndPoint.copy(camera.position);
-      const pendingOnlineHits: Array<{ targetId: string; dmg: number; isHead: boolean }> = [];
+      _pendingOnlineHitsScratch.length = 0;
       const shotTargets = fillCombinedRaycastTargets(true);
       for (let pIdx = 0; pIdx < pelletCount; pIdx++) {
         _shotDir
@@ -6146,7 +7305,8 @@ export default function App() {
 
         shootRaycaster.set(camera.position, _shotDir);
         shootRaycaster.far = maxRayDist;
-        const hits = shootRaycaster.intersectObjects(shotTargets, false);
+        _shootHitsScratch.length = 0;
+        const hits = shootRaycaster.intersectObjects(shotTargets, false, _shootHitsScratch);
 
         const endPoint = _shotEnd
           .copy(camera.position)
@@ -6169,14 +7329,15 @@ export default function App() {
               spawnParticles(hit.point, 0xffcc00, 14, 7.5);
             }
             screenShake = Math.max(screenShake, 0.06);
-            enemies.forEach((e) => {
-              if (!e.alive) return;
+            for (let ei = 0; ei < enemies.length; ei++) {
+              const e = enemies[ei];
+              if (!e.alive) continue;
               const d = e.root.position.distanceTo(hit.point);
               if (d <= 6.5) {
                 const splashDmg = Math.max(55, Math.round(w.damage * (1 - d / 7.8)));
                 damageEnemy(e, splashDmg, 1.2, hit.point, false, 'torso');
               }
-            });
+            }
             if (activeRoom) {
               const myTeam = peerManager.getLocalTeam();
               remoteOperators.forEach((op, rPid) => {
@@ -6204,7 +7365,7 @@ export default function App() {
                   if (ogFeaturesRef.current.hitSound) {
                     sound.playHitmarker(false);
                   }
-                  pendingOnlineHits.push({ targetId: rPid, dmg: splashDmg, isHead: false });
+                  _pendingOnlineHitsScratch.push({ targetId: rPid, dmg: splashDmg, isHead: false });
                 }
               });
             }
@@ -6241,17 +7402,42 @@ export default function App() {
                 if (ogFeaturesRef.current.hitSound) {
                   sound.playHitmarker(isHead);
                 }
-                pendingOnlineHits.push({ targetId: rPid, dmg, isHead });
+                _pendingOnlineHitsScratch.push({ targetId: rPid, dmg, isHead });
               }
             }
           } else if (hit.object.userData && typeof hit.object.userData.tutorialTarget === 'number') {
             hitQuickTutorialTarget(hit.object.userData.tutorialTarget, hit.point);
           } else if (hit.object.userData && hit.object.userData.pot) {
             destroyPot(hit.object.userData.pot as DestructiblePot);
+          } else if (
+            activeChristmasMapDecor &&
+            hit.object.userData &&
+            (typeof hit.object.userData.christmasSnowmanId === 'number' ||
+              typeof hit.object.userData.christmasTreeId === 'number')
+          ) {
+            const xmasHit = activeChristmasMapDecor.handleBulletHit(hit.object, hit.point, _shotDir);
+            if (xmasHit === 'snowman-exploded') {
+              sound.playSnowmanPop();
+              triggerHitmarker(false);
+              recordChristmasProgressRef.current('snowman_pop', 1);
+            } else if (xmasHit === 'snowman-hit') {
+              sound.playSnowHit(false);
+              triggerHitmarker(false);
+            } else if (xmasHit === 'tree-hit') {
+              sound.playSnowHit(true);
+            }
           } else {
-            spawnParticles(hit.point, 0xffaa33, pelletCount > 1 ? 3 : 5, 4);
-            if (hit.face && pIdx < 3) {
+            if (hit.face) {
               _fxTmpV3.copy(hit.face.normal).transformDirection(hit.object.matrixWorld);
+            } else {
+              _fxTmpV3.set(0, 1, 0);
+            }
+            if (christmasGameplayFx.isEnabled()) {
+              christmasGameplayFx.spawnIceImpact(hit.point, _fxTmpV3);
+            } else {
+              spawnParticles(hit.point, 0xffaa33, pelletCount > 1 ? 3 : 5, 4);
+            }
+            if (hit.face && pIdx < 3) {
               spawnDecal(hit.point, _fxTmpV3);
             }
           }
@@ -6265,6 +7451,13 @@ export default function App() {
         }
         if (isLocalVoidShot && pIdx === 0 && !shotFxCfg.disabled) {
           voidVfxPool.spawnBeamAndShockwave(worldMuzzle, endPoint, shotFxCfg.scale, false);
+        } else if (isLocalFrostbiteShot && pIdx === 0 && !shotFxCfg.disabled) {
+          frostbiteVfxPool.spawnIcyShotTracerAndMuzzle(
+            worldMuzzle,
+            endPoint,
+            shotFxCfg.scale,
+            reducedMotionRef.current
+          );
         } else if (isLocalTempestShot && pIdx === 0 && !shotFxCfg.disabled) {
           _shellOriginVec.set(0.14, -0.05, -0.32).applyMatrix4(camera.matrixWorld);
           _shellRightVec.set(1, 0.2, 0).applyQuaternion(camera.quaternion).normalize();
@@ -6301,8 +7494,8 @@ export default function App() {
       }
 
       sendOnlineShoot(currentWeaponIdx, worldMuzzle, lastEndPoint);
-      for (let hIdx = 0; hIdx < pendingOnlineHits.length; hIdx++) {
-        const ph = pendingOnlineHits[hIdx];
+      for (let hIdx = 0; hIdx < _pendingOnlineHitsScratch.length; hIdx++) {
+        const ph = _pendingOnlineHitsScratch[hIdx];
         peerManager.sendPlayerHit(ph.targetId, ph.dmg, ph.isHead, currentWeaponIdx);
       }
 
@@ -6354,8 +7547,9 @@ export default function App() {
       let best = activeSpawns[0];
       let bestDist = -1;
       const minDist = currentMapRef.current === 'duel' ? 9 : 14;
-      const shuffled = activeSpawns.slice().sort(() => Math.random() - 0.5);
-      for (const pt of shuffled) {
+      const startOffset = Math.floor(Math.random() * activeSpawns.length);
+      for (let si = 0; si < activeSpawns.length; si++) {
+        const pt = activeSpawns[(startOffset + si) % activeSpawns.length];
         const d = Math.hypot(pt[0] - player.pos.x, pt[1] - player.pos.z);
         if (d > minDist && d > bestDist) {
           bestDist = d;
@@ -6404,7 +7598,8 @@ export default function App() {
       enemiesToSpawn = Math.max(2, 3 + wNum * 2 + countDelta);
       spawnIntervalTimer = 0.2;
       const diffLabel = currentBotDifficulty === 'weak' ? 'ضعیف' : currentBotDifficulty === 'strong' ? 'قوی' : 'متوسط';
-      showCenterAlert(`موج ${wave} آغاز شد (${diffLabel})`);
+      const modeMeta = getOfflineGameModeMeta(offlineGameModeRef.current);
+      showCenterAlert(`موج ${wave} آغاز شد (${diffLabel} · ${modeMeta.shortFa})`);
       updateHUD();
     }
 
@@ -6441,6 +7636,39 @@ export default function App() {
       quickTutorialHitMeshes.length = 0;
     }
 
+    let sharedTutorialResources: {
+      baseMat: THREE.MeshStandardMaterial;
+      boardMat: THREE.MeshStandardMaterial;
+      outerRingMat: THREE.MeshBasicMaterial;
+      midRingMat: THREE.MeshBasicMaterial;
+      bullseyeMat: THREE.MeshBasicMaterial;
+      baseGeo: THREE.BoxGeometry;
+      poleGeo: THREE.CylinderGeometry;
+      boardGeo: THREE.BoxGeometry;
+      ringOuterGeo: THREE.CylinderGeometry;
+      ringMidGeo: THREE.CylinderGeometry;
+      bullseyeGeo: THREE.CylinderGeometry;
+    } | null = null;
+
+    function getSharedTutorialResources() {
+      if (!sharedTutorialResources) {
+        sharedTutorialResources = {
+          baseMat: new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.7, metalness: 0.4 }),
+          boardMat: new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.55, metalness: 0.15 }),
+          outerRingMat: new THREE.MeshBasicMaterial({ color: 0xf8fafc }),
+          midRingMat: new THREE.MeshBasicMaterial({ color: 0xef4444 }),
+          bullseyeMat: new THREE.MeshBasicMaterial({ color: 0x38bdf8 }),
+          baseGeo: new THREE.BoxGeometry(0.9, 0.12, 0.65),
+          poleGeo: new THREE.CylinderGeometry(0.055, 0.065, 1.2, 8),
+          boardGeo: new THREE.BoxGeometry(0.95, 1.18, 0.08),
+          ringOuterGeo: new THREE.CylinderGeometry(0.36, 0.36, 0.02, 20),
+          ringMidGeo: new THREE.CylinderGeometry(0.24, 0.24, 0.022, 20),
+          bullseyeGeo: new THREE.CylinderGeometry(0.11, 0.11, 0.024, 16),
+        };
+      }
+      return sharedTutorialResources;
+    }
+
     function spawnQuickTutorialTargets(): void {
       clearQuickTutorialTargets();
       const fwdX = -Math.sin(player.yaw);
@@ -6454,13 +7682,10 @@ export default function App() {
         { fwd: 9.0, lat: 3.0 },
       ];
 
-      const baseMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.7, metalness: 0.4 });
-      const boardMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.55, metalness: 0.15 });
-      const outerRingMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc });
-      const midRingMat = new THREE.MeshBasicMaterial({ color: 0xef4444 });
-      const bullseyeMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
+      const res = getSharedTutorialResources();
 
-      offsets.forEach((off, idx) => {
+      for (let idx = 0; idx < offsets.length; idx++) {
+        const off = offsets[idx];
         let tx = player.pos.x + fwdX * off.fwd + rightX * off.lat;
         let tz = player.pos.z + fwdZ * off.fwd + rightZ * off.lat;
         if (!isPositionFree(tx, tz, 0.7)) {
@@ -6471,45 +7696,52 @@ export default function App() {
         root.position.set(tx, 0, tz);
         root.rotation.y = Math.atan2(player.pos.x - tx, player.pos.z - tz);
 
-        const base = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.12, 0.65), baseMat);
+        const base = new THREE.Mesh(res.baseGeo, res.baseMat);
         base.position.y = 0.06;
+        freezeStaticTransform(base);
         root.add(base);
 
-        const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.065, 1.2, 8), baseMat);
+        const pole = new THREE.Mesh(res.poleGeo, res.baseMat);
         pole.position.y = 0.66;
+        freezeStaticTransform(pole);
         root.add(pole);
 
-        const board = new THREE.Mesh(new THREE.BoxGeometry(0.95, 1.18, 0.08), boardMat);
+        const board = new THREE.Mesh(res.boardGeo, res.boardMat);
         board.position.y = 1.48;
         board.userData.tutorialTarget = idx;
+        freezeStaticTransform(board);
         root.add(board);
         quickTutorialHitMeshes.push(board);
 
-        const ringOuter = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.36, 0.02, 20), outerRingMat);
+        const ringOuter = new THREE.Mesh(res.ringOuterGeo, res.outerRingMat);
         ringOuter.rotation.x = Math.PI / 2;
         ringOuter.position.set(0, 0.04, 0.048);
         ringOuter.userData.tutorialTarget = idx;
+        freezeStaticTransform(ringOuter);
         board.add(ringOuter);
         quickTutorialHitMeshes.push(ringOuter);
 
-        const ringMid = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.022, 20), midRingMat);
+        const ringMid = new THREE.Mesh(res.ringMidGeo, res.midRingMat);
         ringMid.rotation.x = Math.PI / 2;
         ringMid.position.set(0, 0.04, 0.052);
         ringMid.userData.tutorialTarget = idx;
+        freezeStaticTransform(ringMid);
         board.add(ringMid);
         quickTutorialHitMeshes.push(ringMid);
 
-        const bullseye = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.024, 16), bullseyeMat);
+        const bullseye = new THREE.Mesh(res.bullseyeGeo, res.bullseyeMat);
         bullseye.rotation.x = Math.PI / 2;
         bullseye.position.set(0, 0.04, 0.056);
         bullseye.userData.tutorialTarget = idx;
+        freezeStaticTransform(bullseye);
         board.add(bullseye);
         quickTutorialHitMeshes.push(bullseye);
 
+        freezeStaticTransform(root);
         root.updateMatrixWorld(true);
         scene.add(root);
         quickTutorialTargets.push({ root, board, recoil: 0 });
-      });
+      }
     }
 
     function advanceQuickTutorialStep(stepId: QuickTutorialStepId, amount = 1): void {
@@ -6597,7 +7829,7 @@ export default function App() {
       player.armor = mode === 'training' ? 50 : 25;
       activeTeamPings = [];
       activeTeamQuickMsgs = [];
-      lastProjectedPingCount = 0;
+      lastProjectedPingKey = '';
       setProjectedTeamPings([]);
       setTeamQuickMsgs([]);
       setQuickCommsOpen(false);
@@ -6629,7 +7861,7 @@ export default function App() {
       tempestLmgModel?.applyCinematicReload(0);
       eclipseShotgunModel?.applyCinematicReload(0);
       if (reloadIndicator) reloadIndicator.style.display = 'none';
-      if (reloadBarFill) reloadBarFill.style.width = '0%';
+      setReloadBarWidth('0%');
 
       // Select first allowed weapon from 3-weapon loadout (or training enabled weapons)
       const allowedIndices = getActiveLoadoutWeaponIndices();
@@ -6673,7 +7905,17 @@ export default function App() {
     // Warzone-Style ADS Toggle: Can aim down sights even while reloading!
     function toggleADS(forceState?: boolean) {
       const w = WEAPONS[currentWeaponIdx];
-      isADS = w.isMelee ? false : typeof forceState === 'boolean' ? forceState : !isADS;
+      const allowed = canEnterAds({
+        isPlaying: screenStateRef.current === 'playing',
+        isMatchOver: Boolean(peerManager.getRoom()?.roundPhase === 'match_over'),
+        isDead: player.hp <= 0,
+        isSpectating: isLocalSpectating,
+        isEmoting: localEmoteActive,
+        isSwitchingWeapon: switchAnim > 0.12,
+        isMelee: Boolean(w?.isMelee),
+      });
+      const desired = typeof forceState === 'boolean' ? forceState : !isADS;
+      isADS = desired && allowed;
       document.getElementById('btn-ads')?.classList.toggle('active-ads', isADS);
       syncSniperScopeState();
       if (isADS) {
@@ -7287,20 +8529,23 @@ export default function App() {
     let lastLocalAnimState: PlayerAnimState = 'idle';
     let lastLocalAnimAtMs = Date.now();
 
+    function applyRemoteOperatorMaterialOpacity(m: THREE.Material, shouldBeTransparent: boolean, opacity: number) {
+      if (m.transparent !== shouldBeTransparent) {
+        m.transparent = shouldBeTransparent;
+        m.needsUpdate = true;
+      }
+      m.opacity = opacity;
+    }
+
     function applyRemoteOperatorOpacity(op: RemoteOperator3D, opacity: number) {
       const clamped = Math.max(0, Math.min(1, opacity));
       if (Math.abs(clamped - op.lastAppliedOpacity) < 0.015) return;
       op.lastAppliedOpacity = clamped;
       const shouldBeTransparent = clamped < 0.99;
-      const mats: THREE.Material[] = [op.bodyMat, op.vestMat, op.gearMat, op.visorMat];
-      for (let i = 0; i < mats.length; i++) {
-        const m = mats[i];
-        if (m.transparent !== shouldBeTransparent) {
-          m.transparent = shouldBeTransparent;
-          m.needsUpdate = true;
-        }
-        m.opacity = clamped;
-      }
+      applyRemoteOperatorMaterialOpacity(op.bodyMat, shouldBeTransparent, clamped);
+      applyRemoteOperatorMaterialOpacity(op.vestMat, shouldBeTransparent, clamped);
+      applyRemoteOperatorMaterialOpacity(op.gearMat, shouldBeTransparent, clamped);
+      applyRemoteOperatorMaterialOpacity(op.visorMat, shouldBeTransparent, clamped);
       op.sprite.material.opacity = clamped;
     }
 
@@ -7889,9 +9134,21 @@ export default function App() {
 
       // Sync 3-2-1 round countdown overlay & audio cue (only fires on integer transitions)
       const roomPhase = roomData.roundPhase || 'playing';
-      if (roomPhase === 'match_over' && document.pointerLockElement === canvas) {
-        document.exitPointerLock?.();
+      if (roomPhase === 'match_over') {
+        if (document.pointerLockElement === canvas) {
+          document.exitPointerLock?.();
+        }
+        const matchOverReset = resetViewOnMatchOver();
         isFiringInput = false;
+        isADS = matchOverReset.isADS;
+        document.getElementById('btn-ads')?.classList.remove('active-ads');
+        if (matchOverReset.shouldSyncSight) {
+          syncSniperScopeState();
+        }
+        if (matchOverReset.shouldResetFov && Math.abs(camera.fov - baseFov) > 0.05) {
+          camera.fov = baseFov;
+          camera.updateProjectionMatrix();
+        }
       }
       if (roomPhase === 'match_over' && isRoundBasedMode(roomData.mode) && roomData.matchWinnerTeam) {
         const myTeamNow = peerManager.getLocalTeam();
@@ -7940,7 +9197,7 @@ export default function App() {
 
     let activeTeamPings: TeamTacticalPing[] = [];
     let activeTeamQuickMsgs: TeamQuickMessage[] = [];
-    let lastProjectedPingCount = 0;
+    let lastProjectedPingKey = '';
     const tempPingProjVec = new THREE.Vector3();
     const tempPingNdcVec = new THREE.Vector2();
     const tempPingDir = new THREE.Vector3();
@@ -7951,7 +9208,8 @@ export default function App() {
       tempPingNdcVec.set(ndcX, ndcY);
       shootRaycaster.setFromCamera(tempPingNdcVec, camera);
       shootRaycaster.far = 95;
-      const hits = shootRaycaster.intersectObjects(shootableEnvironment, false);
+      _pingHitsScratch.length = 0;
+      const hits = shootRaycaster.intersectObjects(shootableEnvironment, false, _pingHitsScratch);
       let targetPt: THREE.Vector3;
       if (hits.length > 0) {
         targetPt = hits[0].point;
@@ -7959,10 +9217,10 @@ export default function App() {
         tempPingDir.copy(shootRaycaster.ray.direction);
         if (tempPingDir.y < -0.04) {
           const tGround = Math.min(55, Math.max(3, -camera.position.y / tempPingDir.y));
-          targetPt = camera.position.clone().addScaledVector(tempPingDir, tGround);
+          targetPt = _fxTmpV1.copy(camera.position).addScaledVector(tempPingDir, tGround);
           targetPt.y = 0;
         } else {
-          targetPt = camera.position.clone().addScaledVector(tempPingDir, 22);
+          targetPt = _fxTmpV1.copy(camera.position).addScaledVector(tempPingDir, 22);
           targetPt.y = Math.max(0, Math.min(3.5, targetPt.y));
         }
       }
@@ -8051,7 +9309,7 @@ export default function App() {
           setLocalSpawnProtected(false);
           activeTeamPings = [];
           activeTeamQuickMsgs = [];
-          lastProjectedPingCount = 0;
+          lastProjectedPingKey = '';
           setProjectedTeamPings([]);
           setTeamQuickMsgs([]);
           setQuickCommsOpen(false);
@@ -8079,8 +9337,8 @@ export default function App() {
           }, TEAM_QUICK_MSG_TTL_MS + 80);
         },
         onRemoteShoot: (playerId, weaponIdx, from, to) => {
-          const f = new THREE.Vector3(Number(from.x) || 0, Number(from.y) || 1.4, Number(from.z) || 0);
-          const t = new THREE.Vector3(Number(to.x) || 0, Number(to.y) || 1.4, Number(to.z) || 0);
+          const f = _remoteFromScratch.set(Number(from.x) || 0, Number(from.y) || 1.4, Number(from.z) || 0);
+          const t = _remoteToScratch.set(Number(to.x) || 0, Number(to.y) || 1.4, Number(to.z) || 0);
           const firedWeaponId: WeaponId = WEAPONS[weaponIdx]?.id || 'ak47';
           const shooterOp = remoteOperators.get(playerId);
           const shooterRoomPlayer = peerManager.getRoom()?.players.find((p) => p.id === playerId);
@@ -8107,6 +9365,8 @@ export default function App() {
             }
           }
           const isRemoteVoidShot = firedWeaponId === 'sniper' && shooterCos?.sn === LEGENDARY_SNIPER_ID;
+          const isRemoteFrostbiteShot =
+            firedWeaponId === 'sniper' && shooterCos?.sn === LEGENDARY_SNIPER_CHRISTMAS_ID;
           const isRemoteTempestShot = firedWeaponId === 'lmg' && shooterCos?.m249 === MYTHIC_M249_ID;
           const isRemoteEclipseShot = firedWeaponId === 'shotgun' && shooterCos?.sg === MYTHIC_SHOTGUN_ID;
           const isRemoteNovaRpgShot = firedWeaponId === 'rpg' && shooterCos?.rpg === LEGENDARY_RPG_ID;
@@ -8115,6 +9375,13 @@ export default function App() {
             infernoVfxPool.spawnFiringEmbers(f, netFxCfg.scale * 0.75, false);
           } else if (isRemoteVoidShot && !netFxCfg.disabled) {
             voidVfxPool.spawnBeamAndShockwave(f, t, netFxCfg.scale * 0.85, false);
+          } else if (isRemoteFrostbiteShot && !netFxCfg.disabled) {
+            frostbiteVfxPool.spawnIcyShotTracerAndMuzzle(
+              f,
+              t,
+              netFxCfg.scale * 0.85,
+              reducedMotionRef.current
+            );
           } else if (isRemoteTempestShot && !netFxCfg.disabled) {
             tempestVfxPool.spawnShotEffects(f, t, 0.55, {
               reducedMotion: reducedMotionRef.current,
@@ -8133,6 +9400,8 @@ export default function App() {
           }
           if (isRemoteVoidShot) {
             sound.playVoidPiercerShot();
+          } else if (isRemoteFrostbiteShot) {
+            sound.playFrostbiteShot();
           } else if (isRemoteTempestShot) {
             sound.playWeaponShotById(firedWeaponId);
             sound.playTempestShot(0.45);
@@ -8161,10 +9430,15 @@ export default function App() {
         },
         onRemoteEmote: (playerId, emoteId) => {
           const op = remoteOperators.get(playerId);
-          if (!op || !op.lastAlive || op.isDying) return;
-          if (emoteId) {
-            op.actionState = 'emote';
-            op.activeEmoteId = emoteId;
+          if (!op) return;
+          const resolved = resolveRemoteEmoteDisplay({
+            alive: op.lastAlive,
+            isDying: op.isDying,
+            emoteId,
+          });
+          if (resolved.active) {
+            op.actionState = resolved.actionState;
+            op.activeEmoteId = resolved.emoteId;
             op.actionTime = Date.now();
           } else if (op.actionState === 'emote') {
             op.actionState = 'idle';
@@ -8187,10 +9461,16 @@ export default function App() {
         onPlayerHitConfirmed: (evt) => {
           const killedWeaponId: WeaponId = WEAPONS[evt.weaponIdx]?.id || 'ak47';
           const isInfernoKill = evt.killed && isInfernoReaperKill(killedWeaponId, evt.attackerCosmetics);
+          const isCandyCaneKill =
+            evt.killed && isCandyCaneSovereignKill(killedWeaponId, evt.attackerCosmetics);
           const isVoidKill = evt.killed && isVoidPiercerKill(killedWeaponId, evt.attackerCosmetics);
+          const isFrostbiteKill =
+            evt.killed && isFrostbiteSovereignKill(killedWeaponId, evt.attackerCosmetics);
           const isTempestKill = evt.killed && isTempestAegisKill(killedWeaponId, evt.attackerCosmetics);
           const isEclipseKill = evt.killed && isEclipseBreacherKill(killedWeaponId, evt.attackerCosmetics);
           const isSakuraKill = evt.killed && isSakuraKatanaKill(killedWeaponId, evt.attackerCosmetics);
+          const isFrostbiteKatana =
+            evt.killed && isFrostbiteKatanaKill(killedWeaponId, evt.attackerCosmetics);
           const isNovaRpgKill = evt.killed && isNovaDragonRpgKill(killedWeaponId, evt.attackerCosmetics);
           if (evt.attackerId === myOnlineId && evt.killed) {
             triggerHitmarker(evt.isHeadshot, true);
@@ -8198,9 +9478,17 @@ export default function App() {
             if (isInfernoKill) {
               sound.playInfernoKill(evt.isHeadshot);
               triggerInfernoEdgeFlashRef.current(evt.isHeadshot);
+            } else if (isCandyCaneKill) {
+              sound.playCandyCaneKill(evt.isHeadshot);
             } else if (isVoidKill) {
               sound.playVoidPiercerKill(evt.isHeadshot);
               triggerVoidEdgeFlashRef.current(evt.isHeadshot);
+            } else if (isFrostbiteKill) {
+              sound.playFrostbiteShatterKill(evt.isHeadshot);
+              triggerFrostbiteEdgeFlashRef.current(evt.isHeadshot);
+            } else if (isFrostbiteKatana) {
+              sound.playFrostbiteKatanaKill(evt.isHeadshot);
+              triggerFrostbiteEdgeFlashRef.current(evt.isHeadshot);
             } else if (isSakuraKill) {
               sound.playSakuraKatanaKill(evt.isHeadshot);
             } else if (isNovaRpgKill) {
@@ -8221,8 +9509,14 @@ export default function App() {
             grantKillSpinProgressRef.current(1);
           } else if (isInfernoKill) {
             sound.playInfernoKill(evt.isHeadshot);
+          } else if (isCandyCaneKill) {
+            sound.playCandyCaneKill(evt.isHeadshot);
           } else if (isVoidKill) {
             sound.playVoidPiercerKill(evt.isHeadshot);
+          } else if (isFrostbiteKill) {
+            sound.playFrostbiteShatterKill(evt.isHeadshot);
+          } else if (isFrostbiteKatana) {
+            sound.playFrostbiteKatanaKill(evt.isHeadshot);
           } else if (isSakuraKill) {
             sound.playSakuraKatanaKill(evt.isHeadshot);
           } else if (isNovaRpgKill) {
@@ -8233,7 +9527,17 @@ export default function App() {
             sound.playEclipseKill(evt.isHeadshot);
           }
           if (evt.killed) {
-            if (isInfernoKill || isVoidKill || isSakuraKill || isNovaRpgKill || isTempestKill || isEclipseKill) {
+            if (
+              isInfernoKill ||
+              isCandyCaneKill ||
+              isVoidKill ||
+              isFrostbiteKill ||
+              isFrostbiteKatana ||
+              isSakuraKill ||
+              isNovaRpgKill ||
+              isTempestKill ||
+              isEclipseKill
+            ) {
               const fxCfg = resolveNetworkSkinFx(getInfernoFxConfig(), lowDataModeRef.current);
               if (!fxCfg.disabled) {
                 if (evt.targetPos) {
@@ -8251,8 +9555,32 @@ export default function App() {
                 if (_fxTmpV2.y > -50) {
                   if (isInfernoKill) {
                     infernoVfxPool.spawnKillBurst(_fxTmpV2, evt.isHeadshot, fxCfg.scale, false);
+                  } else if (isCandyCaneKill) {
+                    candyCaneVfxPool.spawnCandyCaneKillBurst(
+                      _fxTmpV2,
+                      evt.isHeadshot,
+                      Math.max(0.8, fxCfg.scale),
+                      false,
+                      _fxTmpV2.y - 1.15
+                    );
                   } else if (isVoidKill) {
                     voidVfxPool.spawnGravityKill(_fxTmpV2, evt.isHeadshot, fxCfg.scale, false);
+                  } else if (isFrostbiteKill) {
+                    frostbiteVfxPool.spawnFrostShatterKill(
+                      _fxTmpV2,
+                      evt.isHeadshot,
+                      Math.max(0.85, fxCfg.scale),
+                      false,
+                      _fxTmpV2.y - 1.15
+                    );
+                  } else if (isFrostbiteKatana) {
+                    frostbiteKatanaVfxPool.spawnFrostShatterKill(
+                      _fxTmpV2,
+                      evt.isHeadshot,
+                      Math.max(0.85, fxCfg.scale),
+                      false,
+                      _fxTmpV2.y - 1.15
+                    );
                   } else if (isSakuraKill) {
                     sakuraVfxPool.spawnKillBurst(_fxTmpV2, evt.isHeadshot, fxCfg.scale, false);
                   } else if (isNovaRpgKill) {
@@ -8285,7 +9613,10 @@ export default function App() {
               victimTeam: evt.targetTeam,
               isHeadshot: evt.isHeadshot,
               infernoLegendary: isInfernoKill,
+              candyCaneLegendary: isCandyCaneKill,
               voidLegendary: isVoidKill,
+              frostbiteLegendary: isFrostbiteKill,
+              frostbiteKatanaLegendary: isFrostbiteKatana,
               tempestMythic: isTempestKill,
               eclipseMythic: isEclipseKill,
               killIconSymbol: isEclipseKill
@@ -8325,12 +9656,20 @@ export default function App() {
           player.maxHp = roomStartHp;
           player.hp = killed ? (roundMode ? 0 : roomStartHp) : Math.max(0, player.hp - dmg);
           if (killed) {
+            const deathReset = resetViewOnDeath();
             slideState = createInitialSlideState();
+            isADS = deathReset.isADS;
+            isReloading = deathReset.isReloading;
+            reloadProgress = 0;
+            if (deathReset.shouldClearAdsButton) {
+              document.getElementById('btn-ads')?.classList.remove('active-ads');
+            }
+            if (reloadIndicator) reloadIndicator.style.display = 'none';
+            setReloadBarWidth('0%');
+            syncSniperScopeState();
             if (roundMode) {
               if (attackerId) lastKillerId = attackerId;
               isFiringInput = false;
-              isADS = false;
-              setIsSniperScoped(false);
               showCenterAlert(`توسط «${attackerName}» حذف شدید — حالت تماشاگر فعال شد`, 2200);
               if (activeRoom) {
                 syncSpectatorFromRoom(activeRoom);
@@ -8342,6 +9681,8 @@ export default function App() {
               player.vel.set(0, 0, 0);
               player.yaw = teamSpawn.yaw;
               player.pitch = 0;
+              camera.fov = baseFov;
+              camera.updateProjectionMatrix();
               camera.position.set(player.pos.x, player.pos.y + PLAYER_STAND_EYE_HEIGHT, player.pos.z);
               camera.rotation.set(0, player.yaw, 0, 'YXZ');
               localRespawnUntilMs = performance.now() + Math.round(HUMANOID_RESPAWN_DURATION_SEC * 1000);
@@ -8367,6 +9708,7 @@ export default function App() {
               }
             }
           }
+          triggerChristmasFrostHitFlash(0.95);
           if (damageVignette) {
             damageVignette.style.opacity = '0.85';
             window.setTimeout(() => {
@@ -8419,7 +9761,7 @@ export default function App() {
           tempestLmgModel?.applyCinematicReload(0);
           eclipseShotgunModel?.applyCinematicReload(0);
           if (reloadIndicator) reloadIndicator.style.display = 'none';
-          if (reloadBarFill) reloadBarFill.style.width = '0%';
+          setReloadBarWidth('0%');
           enemies.forEach((e) => disposeEnemyBot(e));
           enemies.length = 0;
           clearEnemyBullets();
@@ -8544,9 +9886,16 @@ export default function App() {
         lockMatchCosmeticsForNewMatch();
         resetGame(mode, customTraining);
         anyMenuOverlayOpenRef.current = false;
+        sound.stopChristmasMusicBox();
+        disposeSharedPreviewRenderer();
+        disposeWeaponSnapshotRenderer();
+        christmasFrostFlash01 = 0;
         screenStateRef.current = 'playing';
         document.body.dataset.state = 'playing';
         setScreenState('playing');
+        syncChristmasMapDecor(false, true);
+        syncChristmasFrostLens();
+        ensureRendererReadyAndPaintFrame();
         wakeRenderLoop(false);
         if (mode === 'campaign' && peerManager.getRole() === 'host' && activeRoomAtStart) {
           peerManager.applyWinningMapVoteOnHost();
@@ -8578,9 +9927,16 @@ export default function App() {
         lockMatchCosmeticsForNewMatch();
         resetGame('campaign');
         anyMenuOverlayOpenRef.current = false;
+        sound.stopChristmasMusicBox();
+        disposeSharedPreviewRenderer();
+        disposeWeaponSnapshotRenderer();
+        christmasFrostFlash01 = 0;
         screenStateRef.current = 'playing';
         document.body.dataset.state = 'playing';
         setScreenState('playing');
+        syncChristmasMapDecor(false, true);
+        syncChristmasFrostLens();
+        ensureRendererReadyAndPaintFrame();
         wakeRenderLoop(false);
         if (document.activeElement instanceof HTMLElement) {
           document.activeElement.blur();
@@ -8603,11 +9959,15 @@ export default function App() {
           screenStateRef.current = 'title';
           document.body.dataset.state = 'title';
           setScreenState('title');
+          syncChristmasMapDecor(false);
           wakeRenderLoop(true);
         }
       },
       resumeSession: () => {
         sound.unlock();
+        sound.stopChristmasMusicBox();
+        disposeSharedPreviewRenderer();
+        disposeWeaponSnapshotRenderer();
         resetTouchInputState();
         setShowSettingsModal(false);
         setShowTrainingModal(false);
@@ -8620,12 +9980,19 @@ export default function App() {
         screenStateRef.current = 'playing';
         document.body.dataset.state = 'playing';
         setScreenState('playing');
+        ensureRendererReadyAndPaintFrame();
         wakeRenderLoop(false);
       },
       pauseSession: () => {
         resetTouchInputState();
         if (document.pointerLockElement) document.exitPointerLock?.();
-        markModalOpenStart(effectiveUiVersionRef.current === 'v3' ? 'settings-v3' : 'settings');
+        markModalOpenStart(
+          effectiveUiVersionRef.current === 'v4'
+            ? 'settings-v4'
+            : effectiveUiVersionRef.current === 'v3'
+              ? 'settings-v3'
+              : 'settings'
+        );
         anyMenuOverlayOpenRef.current = true;
         cancelAnimationFrame(frameId);
         clearTimeout(frameId);
@@ -8652,6 +10019,9 @@ export default function App() {
         screenStateRef.current = 'title';
         document.body.dataset.state = 'title';
         setScreenState('title');
+        christmasFrostFlash01 = 0;
+        syncChristmasMapDecor(false);
+        syncChristmasFrostLens();
         wakeRenderLoop(true);
       },
       wakeRenderLoop: (repaintBackdrop = false) => {
@@ -8762,6 +10132,9 @@ export default function App() {
         applyBodycamFXSettings();
         applyViewDistanceSettings();
         refreshFxBudget();
+        if (screenStateRef.current === 'playing' || screenStateRef.current === 'paused') {
+          ensureRendererReadyAndPaintFrame();
+        }
       },
       updateGfx: (partial: Partial<GfxState>) => {
         Object.assign(gfx, partial);
@@ -8769,6 +10142,9 @@ export default function App() {
         applyShadowSettings();
         applyLightingSettings();
         applyBodycamFXSettings();
+        if (screenStateRef.current === 'playing' || screenStateRef.current === 'paused') {
+          ensureRendererReadyAndPaintFrame();
+        }
       },
       setBatterySaver: (enabled: boolean) => {
         batterySaverRef.current = enabled;
@@ -8784,6 +10160,9 @@ export default function App() {
         applyViewDistanceSettings();
         rebuildRenderTarget();
         refreshFxBudget();
+        if (screenStateRef.current === 'playing' || screenStateRef.current === 'paused') {
+          ensureRendererReadyAndPaintFrame();
+        }
       },
       setLowDataMode: (enabled: boolean) => {
         lowDataModeRef.current = enabled;
@@ -8832,6 +10211,9 @@ export default function App() {
       },
       setSoundEnabled: (enabled: boolean) => {
         sound.enabled = enabled;
+        if (!enabled) {
+          sound.stopChristmasMusicBox();
+        }
         setSoundEnabledState(enabled);
       },
       setFootstepVolume: (volume: number) => {
@@ -8915,7 +10297,7 @@ export default function App() {
         });
         activeTeamPings = [];
         activeTeamQuickMsgs = [];
-        lastProjectedPingCount = 0;
+        lastProjectedPingKey = '';
         setProjectedTeamPings([]);
         setTeamQuickMsgs([]);
         setQuickCommsOpen(false);
@@ -9040,6 +10422,10 @@ export default function App() {
         sound.unlock();
         sound.playSpinReveal(rarity);
       },
+      playChristmasSpinReveal: () => {
+        sound.unlock();
+        sound.playChristmasLegendaryJingle();
+      },
       playAKShot: () => {
         sound.unlock();
         sound.playWeaponShotById('ak47');
@@ -9059,6 +10445,18 @@ export default function App() {
       playVoidScopeToggle: (entering: boolean) => {
         sound.unlock();
         sound.playVoidScopeToggle(entering);
+      },
+      playFrostbiteShot: () => {
+        sound.unlock();
+        sound.playFrostbiteShot();
+      },
+      playFrostbiteKill: (headshot: boolean) => {
+        sound.unlock();
+        sound.playFrostbiteShatterKill(headshot);
+      },
+      playFrostbiteScopeToggle: (entering: boolean) => {
+        sound.unlock();
+        sound.playFrostbiteScopeToggle(entering);
       },
       playTempestShot: (heat01: number) => {
         sound.unlock();
@@ -9114,6 +10512,18 @@ export default function App() {
         sound.unlock();
         sound.playSakuraKatanaKill(headshot);
       },
+      playFrostbiteKatanaEquip: () => {
+        sound.unlock();
+        sound.playFrostbiteKatanaEquip();
+      },
+      playFrostbiteKatanaSlash: (isHit = false) => {
+        sound.unlock();
+        sound.playFrostbiteKatanaSlash(isHit);
+      },
+      playFrostbiteKatanaKill: (headshot: boolean) => {
+        sound.unlock();
+        sound.playFrostbiteKatanaKill(headshot);
+      },
       playNovaRpgLaunch: () => {
         sound.unlock();
         sound.playNovaDragonLaunch();
@@ -9126,6 +10536,18 @@ export default function App() {
         sound.unlock();
         sound.playNovaDragonKill(headshot);
       },
+      syncChristmasMenuMusic: (shouldPlay: boolean) => {
+        if (shouldPlay) {
+          sound.startChristmasMusicBox();
+        } else {
+          sound.stopChristmasMusicBox();
+        }
+      },
+      playSakuraAnimeChime: (context: 'select' | 'equip' | 'reload') => {
+        sound.unlock();
+        sound.playSakuraAnimeChime(context);
+      },
+      isChristmasMenuMusicPlaying: () => sound.isChristmasMusicBoxPlaying(),
     };
 
     // Initial Graphics Setup
@@ -9195,6 +10617,38 @@ export default function App() {
       }
     }
 
+    /**
+     * B1 Safeguard: Ensures the WebGL canvas is visible, non-zero sized, synchronized with
+     * current viewport & DPR, and renders 1 immediate frame so closing Settings or changing
+     * graphics/crosshair options can NEVER leave a black screen.
+     */
+    function ensureRendererReadyAndPaintFrame() {
+      const domEl = renderer.domElement;
+      if (domEl) {
+        domEl.style.display = 'block';
+        domEl.style.visibility = 'visible';
+        domEl.style.opacity = '1';
+      }
+      const w = Math.max(1, window.innerWidth || domEl?.clientWidth || 1280);
+      const h = Math.max(1, window.innerHeight || domEl?.clientHeight || 720);
+      const aspect = w / h;
+      if (Math.abs(camera.aspect - aspect) > 0.0005) {
+        camera.aspect = aspect;
+        camera.updateProjectionMatrix();
+      }
+      if (!domEl || domEl.width === 0 || domEl.height === 0) {
+        rebuildRenderTarget();
+      }
+      if (screenStateRef.current === 'playing') {
+        syncSniperScopeState();
+      }
+      try {
+        renderScene();
+      } catch {
+        // Ignore transient WebGL context-lost frame errors; contextrestored will repaint
+      }
+    }
+
     function afterDraw(cb: (now: number) => void) {
       const gl = renderer.getContext() as WebGL2RenderingContext;
       if (gl && typeof gl.fenceSync === 'function') {
@@ -9242,12 +10696,19 @@ export default function App() {
         mainScenePaused: true,
       };
       if (showPerfProfilerRef.current) {
-        const elFps = document.getElementById('perf-fps');
-        const elFt = document.getElementById('perf-ft');
-        const elCalls = document.getElementById('perf-calls');
-        if (elFps) elFps.textContent = 'PAUSED';
-        if (elFt) elFt.textContent = '0.0 ms';
-        if (elCalls) elCalls.textContent = '0';
+        ensurePerfProfilerDomCache();
+        if (cachedPerfFpsEl && lastPerfFpsText !== 'PAUSED') {
+          lastPerfFpsText = 'PAUSED';
+          cachedPerfFpsEl.textContent = 'PAUSED';
+        }
+        if (cachedPerfFtEl && lastPerfFtText !== '0.0 ms') {
+          lastPerfFtText = '0.0 ms';
+          cachedPerfFtEl.textContent = '0.0 ms';
+        }
+        if (cachedPerfCallsEl && lastPerfCallsText !== '0') {
+          lastPerfCallsText = '0';
+          cachedPerfCallsEl.textContent = '0';
+        }
       }
     }
 
@@ -9322,7 +10783,7 @@ export default function App() {
       if (shouldPause) {
         if (screenStateRef.current === 'title' && staticBackdropDirty && !anyMenuOverlayOpenRef.current) {
           staticBackdropDirty = false;
-          if (effectiveUiVersionRef.current !== 'v3') {
+          if (effectiveUiVersionRef.current !== 'v3' && effectiveUiVersionRef.current !== 'v4') {
             camera.position.set(17.5, 6.4, 14.5);
             camera.lookAt(0, 1.6, 0);
             weaponPivot.visible = false;
@@ -9365,8 +10826,16 @@ export default function App() {
         const fps = Math.round((fpsFrames * 1000) / windowMs);
         const frameTimeMs = Math.round((windowMs / Math.max(1, fpsFrames)) * 10) / 10;
         if (fpsValueEl) {
-          fpsValueEl.textContent = String(fps);
-          fpsValueEl.style.color = fps >= 48 ? '#00e676' : fps >= 28 ? '#ffbe0b' : '#ff2e4c';
+          const nextFpsText = String(fps);
+          const nextFpsColor = fps >= 48 ? '#00e676' : fps >= 28 ? '#ffbe0b' : '#ff2e4c';
+          if (nextFpsText !== lastHudFpsText) {
+            lastHudFpsText = nextFpsText;
+            fpsValueEl.textContent = nextFpsText;
+          }
+          if (nextFpsColor !== lastHudFpsColor) {
+            lastHudFpsColor = nextFpsColor;
+            fpsValueEl.style.color = nextFpsColor;
+          }
         }
 
         if (gfx.preset === 'auto' && !initialBenchmark.completed && screenStateRef.current === 'playing') {
@@ -9477,27 +10946,60 @@ export default function App() {
         };
 
         if (showPerfProfilerRef.current) {
-          const elFps = document.getElementById('perf-fps');
-          const elFt = document.getElementById('perf-ft');
-          const elCalls = document.getElementById('perf-calls');
-          const elTris = document.getElementById('perf-tris');
-          const elParticles = document.getElementById('perf-particles');
-          const elMatsTex = document.getElementById('perf-mats-tex');
-          const elMem = document.getElementById('perf-mem');
-          const elPing = document.getElementById('perf-ping');
-          const elAq = document.getElementById('perf-aq');
-          if (elFps) {
-            elFps.textContent = String(fps);
-            elFps.style.color = fps >= 48 ? '#34d399' : fps >= 28 ? '#fbbf24' : '#f43f5e';
+          ensurePerfProfilerDomCache();
+          const nextFpsTxt = String(fps);
+          const nextFpsCol = fps >= 48 ? '#34d399' : fps >= 28 ? '#fbbf24' : '#f43f5e';
+          const nextFtTxt = `${frameTimeMs.toFixed(1)} ms`;
+          const nextCallsTxt = String(drawCalls);
+          const nextTrisTxt = triangles.toLocaleString('en-US');
+          const nextPartTxt = String(activeParticles);
+          const nextMatsTxt = `${materialCount}M / ${textureCount}T / ${geometryCount}G`;
+          const nextMemTxt = jsHeapMb !== null ? `${jsHeapMb.toFixed(1)} MB` : 'N/A';
+          const nextPingTxt = pingMsRef.current !== null ? `${pingMsRef.current} ms` : 'آفلاین';
+          const nextAqTxt = adaptiveQuality.stage === 0 ? 'کامل (0)' : `مرحله ${adaptiveQuality.stage} · ${aqEffects.labelFa}`;
+
+          if (cachedPerfFpsEl) {
+            if (nextFpsTxt !== lastPerfFpsText) {
+              lastPerfFpsText = nextFpsTxt;
+              cachedPerfFpsEl.textContent = nextFpsTxt;
+            }
+            if (nextFpsCol !== lastPerfFpsColor) {
+              lastPerfFpsColor = nextFpsCol;
+              cachedPerfFpsEl.style.color = nextFpsCol;
+            }
           }
-          if (elFt) elFt.textContent = `${frameTimeMs.toFixed(1)} ms`;
-          if (elCalls) elCalls.textContent = String(drawCalls);
-          if (elTris) elTris.textContent = triangles.toLocaleString('en-US');
-          if (elParticles) elParticles.textContent = String(activeParticles);
-          if (elMatsTex) elMatsTex.textContent = `${materialCount}M / ${textureCount}T / ${geometryCount}G`;
-          if (elMem) elMem.textContent = jsHeapMb !== null ? `${jsHeapMb.toFixed(1)} MB` : 'N/A';
-          if (elPing) elPing.textContent = pingMsRef.current !== null ? `${pingMsRef.current} ms` : 'آفلاین';
-          if (elAq) elAq.textContent = adaptiveQuality.stage === 0 ? 'کامل (0)' : `مرحله ${adaptiveQuality.stage} · ${aqEffects.labelFa}`;
+          if (cachedPerfFtEl && nextFtTxt !== lastPerfFtText) {
+            lastPerfFtText = nextFtTxt;
+            cachedPerfFtEl.textContent = nextFtTxt;
+          }
+          if (cachedPerfCallsEl && nextCallsTxt !== lastPerfCallsText) {
+            lastPerfCallsText = nextCallsTxt;
+            cachedPerfCallsEl.textContent = nextCallsTxt;
+          }
+          if (cachedPerfTrisEl && nextTrisTxt !== lastPerfTrisText) {
+            lastPerfTrisText = nextTrisTxt;
+            cachedPerfTrisEl.textContent = nextTrisTxt;
+          }
+          if (cachedPerfParticlesEl && nextPartTxt !== lastPerfParticlesText) {
+            lastPerfParticlesText = nextPartTxt;
+            cachedPerfParticlesEl.textContent = nextPartTxt;
+          }
+          if (cachedPerfMatsTexEl && nextMatsTxt !== lastPerfMatsTexText) {
+            lastPerfMatsTexText = nextMatsTxt;
+            cachedPerfMatsTexEl.textContent = nextMatsTxt;
+          }
+          if (cachedPerfMemEl && nextMemTxt !== lastPerfMemText) {
+            lastPerfMemText = nextMemTxt;
+            cachedPerfMemEl.textContent = nextMemTxt;
+          }
+          if (cachedPerfPingEl && nextPingTxt !== lastPerfPingText) {
+            lastPerfPingText = nextPingTxt;
+            cachedPerfPingEl.textContent = nextPingTxt;
+          }
+          if (cachedPerfAqEl && nextAqTxt !== lastPerfAqText) {
+            lastPerfAqText = nextAqTxt;
+            cachedPerfAqEl.textContent = nextAqTxt;
+          }
         }
 
         latestMeasuredFpsRef.current = fps;
@@ -9598,9 +11100,11 @@ export default function App() {
           if (t.recoil > 0.001) {
             t.recoil *= Math.max(0, 1 - 10 * dt);
             t.board.rotation.x = -t.recoil;
+            t.board.updateMatrix();
           } else if (t.board.rotation.x !== 0) {
             t.recoil = 0;
             t.board.rotation.x = 0;
+            t.board.updateMatrix();
           }
         }
       } else {
@@ -9648,7 +11152,7 @@ export default function App() {
 
       if (isReloading) {
         reloadProgress += dt / w.reloadTime;
-        if (reloadBarFill) reloadBarFill.style.width = Math.min(100, reloadProgress * 100) + '%';
+        setReloadBarWidth(Math.min(100, reloadProgress * 100).toFixed(1) + '%');
         if (isHoldingTempestMythic && tempestLmgModel) {
           const tRel = tempestLmgModel.applyCinematicReload(reloadProgress);
           mythicReloadTilt = tRel;
@@ -9893,29 +11397,18 @@ export default function App() {
         player.onGround = false;
       }
 
-      // Smooth camera eye-height transition for Tactical Slide (1.68m -> 0.92m)
-      currentEyeHeight += (slideState.eyeHeight - currentEyeHeight) * Math.min(1, 14 * dt);
+      // Smooth frame-rate independent camera eye-height transition for Tactical Slide (1.68m -> 0.92m)
+      currentEyeHeight += (slideState.eyeHeight - currentEyeHeight) * (1 - Math.exp(-14 * dt));
       player.height = currentEyeHeight;
 
       // 4. Warzone-Style Corner Lean / Wall Mount + Bot Visibility Check + Line-of-Sight Aim Assist (Bots + Online Opponents)
       const prevCornerMounted = isCornerMounted;
       const targetLean =
         sprinting || slideState.active || !ogFeaturesRef.current.autoCornerLean ? 0 : detectAutoCornerLean(inX);
-      currentLean += (targetLean - currentLean) * Math.min(1, 18 * dt);
+      currentLean += (targetLean - currentLean) * (1 - Math.exp(-18 * dt));
       isCornerMounted = Math.abs(currentLean) > 0.1;
       if (prevCornerMounted !== isCornerMounted) {
         updateBuffHUD();
-      }
-
-      // Bot AI Visibility Check: update each bot's line-of-sight visibility before calculating aim-assist
-      for (let i = 0; i < enemies.length; i++) {
-        const bot = enemies[i];
-        if (!bot.alive) {
-          bot.visibleToPlayer = false;
-          continue;
-        }
-        const targetAimY = bot.root.position.y + (cheats.aimAssistHeadshot ? 1.72 : 1.2) * bot.cfg.scale;
-        bot.visibleToPlayer = hasLineOfSightToPoint(bot.root.position.x, targetAimY, bot.root.position.z);
       }
 
       // Soft gameplay Aim Assist (0–100, default 70; +15% capped at 100% ONLY with Mythic M249 or Mythic SPAS-12 when Host allows)
@@ -9975,8 +11468,9 @@ export default function App() {
 
       camTargetRecoilPitch *= Math.exp(-9 * dt);
       camTargetRecoilYaw *= Math.exp(-9 * dt);
-      camRecoilPitch += (camTargetRecoilPitch - camRecoilPitch) * Math.min(1, 24 * dt);
-      camRecoilYaw += (camTargetRecoilYaw - camRecoilYaw) * Math.min(1, 24 * dt);
+      const recoilFollowAlpha = 1 - Math.exp(-24 * dt);
+      camRecoilPitch += (camTargetRecoilPitch - camRecoilPitch) * recoilFollowAlpha;
+      camRecoilYaw += (camTargetRecoilYaw - camRecoilYaw) * recoilFollowAlpha;
 
       if (screenShake > 0) screenShake = Math.max(0, screenShake - dt * 0.08);
       camLandDip *= Math.exp(-12 * dt);
@@ -10001,7 +11495,7 @@ export default function App() {
         screenShake,
       });
       const targetCamRoll = camMotion.rollZ - currentLean * 0.28;
-      camRoll += (targetCamRoll - camRoll) * Math.min(1, 16 * dt);
+      camRoll += (targetCamRoll - camRoll) * (1 - Math.exp(-16 * dt));
 
       let leanOffsetX = Math.cos(player.yaw) * currentLean * 0.68;
       let leanOffsetZ = -Math.sin(player.yaw) * currentLean * 0.68;
@@ -10024,9 +11518,10 @@ export default function App() {
             spectateCamPos.set(safeCam.x, desiredY, safeCam.z);
             spectateCamInitialized = true;
           } else {
-            spectateCamPos.x += (safeCam.x - spectateCamPos.x) * Math.min(1, 10 * dt);
-            spectateCamPos.y += (desiredY - spectateCamPos.y) * Math.min(1, 10 * dt);
-            spectateCamPos.z += (safeCam.z - spectateCamPos.z) * Math.min(1, 10 * dt);
+            const specAlpha = 1 - Math.exp(-10 * dt);
+            spectateCamPos.x += (safeCam.x - spectateCamPos.x) * specAlpha;
+            spectateCamPos.y += (desiredY - spectateCamPos.y) * specAlpha;
+            spectateCamPos.z += (safeCam.z - spectateCamPos.z) * specAlpha;
           }
           spectateLookAt.set(
             specOp.root.position.x - Math.sin(opYaw) * 5.5,
@@ -10056,17 +11551,20 @@ export default function App() {
         camera.rotation.z = camRoll;
       }
 
-      const targetFov = isLocalSpectating
-        ? baseFov + 4
-        : isADS
-          ? baseFov + w.adsFovDelta
-          : slideState.active
-            ? baseFov + 6
-            : sprinting
-              ? baseFov + 4
-              : baseFov;
+      const viewNow = getCurrentResolvedView();
+      const targetFov = computeTargetFovForView({
+        baseFov,
+        adsFovDelta: w.adsFovDelta,
+        isSpectating: isLocalSpectating,
+        isDead: player.hp <= 0 || viewNow.forceNeutralFov,
+        isEmoting: localEmoteActive,
+        isSwitchingWeapon: switchAnim > 0.12,
+        effectiveAds: viewNow.effectiveAds,
+        isSliding: slideState.active,
+        isSprinting: sprinting,
+      });
       if (Math.abs(camera.fov - targetFov) > 0.05) {
-        camera.fov += (targetFov - camera.fov) * Math.min(1, 13 * dt);
+        camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-13 * dt));
         camera.updateProjectionMatrix();
       }
 
@@ -10214,15 +11712,38 @@ export default function App() {
         muzzleFlashTimer -= dt;
         if (muzzleFlashTimer <= 0) {
           muzzleFlashGroup.visible = false;
-          muzzlePointLight.intensity = 0;
         }
       }
       const infernoFxCfg = getInfernoFxConfig();
       if (w.id === 'ak47' && infernoAkModel?.group.visible) {
         infernoAkModel.updateAnimation(dt, now * 0.001, !infernoFxCfg.disabled);
       }
+      if (w.id === 'ak47' && candyCaneAkModel?.group.visible) {
+        const charmSwayX =
+          deadzoneLagX + (isMoving ? Math.sin(walkBobTimer) * 0.16 : 0);
+        const charmSwayY = deadzoneLagY + recoilPos.y * 4.5;
+        candyCaneAkModel.updateAnimation(
+          dt,
+          now * 0.001,
+          !infernoFxCfg.disabled && !reducedMotionRef.current,
+          charmSwayX,
+          charmSwayY
+        );
+      }
       if (w.id === 'sniper' && voidSniperModel?.group.visible) {
         voidSniperModel.updateAnimation(dt, now * 0.001, !infernoFxCfg.disabled);
+      }
+      if (w.id === 'sniper' && frostbiteSniperModel?.group.visible) {
+        const charmSwayX =
+          deadzoneLagX + (isMoving ? Math.sin(walkBobTimer) * 0.16 : 0);
+        const charmSwayY = deadzoneLagY + recoilPos.y * 4.5;
+        frostbiteSniperModel.updateAnimation(
+          dt,
+          now * 0.001,
+          !infernoFxCfg.disabled && !reducedMotionRef.current,
+          charmSwayX,
+          charmSwayY
+        );
       }
       if (w.id === 'lmg' && tempestLmgModel?.group.visible) {
         tempestLmgModel.updateAnimation(dt, now * 0.001, !infernoFxCfg.disabled);
@@ -10233,14 +11754,29 @@ export default function App() {
       if (w.id === 'katana' && sakuraKatanaModel?.group.visible) {
         sakuraKatanaModel.updateAnimation(dt, now * 0.001, !infernoFxCfg.disabled && !reducedMotionRef.current);
       }
+      if (w.id === 'katana' && frostbiteKatanaModel?.group.visible) {
+        const bellSwayX =
+          deadzoneLagX + (isMoving ? Math.sin(walkBobTimer) * 0.18 : 0);
+        const bellSwayY = deadzoneLagY + recoilPos.y * 4.5;
+        frostbiteKatanaModel.updateAnimation(
+          dt,
+          now * 0.001,
+          !infernoFxCfg.disabled && !reducedMotionRef.current,
+          bellSwayX,
+          bellSwayY
+        );
+      }
       if (w.id === 'rpg' && novaDragonRpgModel?.group.visible) {
         novaDragonRpgModel.updateAnimation(dt, now * 0.001, !infernoFxCfg.disabled && !reducedMotionRef.current);
       }
       infernoVfxPool.update(dt);
+      candyCaneVfxPool.update(dt);
       voidVfxPool.update(dt);
+      frostbiteVfxPool.update(dt);
       tempestVfxPool.update(dt);
       eclipseVfxPool.update(dt);
       sakuraVfxPool.update(dt);
+      frostbiteKatanaVfxPool.update(dt);
       novaDragonVfxPool.update(dt);
       crosshairBloom = Math.max(0, crosshairBloom - dt * 0.14);
       updateCrosshairVisual();
@@ -10253,7 +11789,8 @@ export default function App() {
           _laserDir.set(0, 0, -1).applyQuaternion(camera.quaternion);
           shootRaycaster.set(camera.position, _laserDir);
           shootRaycaster.far = 55;
-          const lHits = shootRaycaster.intersectObjects(fillCombinedRaycastTargets(false), false);
+          _laserHitsScratch.length = 0;
+          const lHits = shootRaycaster.intersectObjects(fillCombinedRaycastTargets(false), false, _laserHitsScratch);
           if (lHits.length > 0) {
             laserDotMesh.visible = true;
             laserDotMesh.position.copy(lHits[0].point).addScaledVector(_laserDir, -0.04);
@@ -10268,14 +11805,15 @@ export default function App() {
       }
 
       // 5. Pickups & Destructible Pots
-      pickups.forEach((p) => {
+      for (let pi = 0; pi < pickups.length; pi++) {
+        const p = pickups[pi];
         if (!p.active) {
           p.timer -= dt;
           if (p.timer <= 0) {
             p.active = true;
             p.group.visible = true;
           }
-          return;
+          continue;
         }
         p.group.rotation.y += dt * 1.8;
         p.group.position.y = 0.55 + Math.sin(now * 0.004 + p.x) * 0.12;
@@ -10289,11 +11827,12 @@ export default function App() {
             picked = true;
           } else if (p.type === 'power') {
             overdriveTimer = 8.0;
-            WEAPONS.forEach((wp) => {
+            for (let wi = 0; wi < WEAPONS.length; wi++) {
+              const wp = WEAPONS[wi];
               if (!wp.isMelee) {
                 wp.reserve = Math.min(wp.maxReserve, wp.reserve + wp.magSize * 2);
               }
-            });
+            }
             showCenterAlert('قدرت 2X + مهمات تمام سلاح‌ها دریافت شد', 1600);
             picked = true;
           }
@@ -10313,7 +11852,7 @@ export default function App() {
             updateBuffHUD();
           }
         }
-      });
+      }
 
       // Respawn shattered flower pots & apply distance-based prop culling for mobile FPS
       for (let i = 0; i < pots.length; i++) {
@@ -10328,6 +11867,18 @@ export default function App() {
           }
         }
         pot.group.visible = !shouldCullSmallProp(pot.x - player.pos.x, pot.z - player.pos.z, activePropCullMaxDist);
+      }
+
+      if (activeChristmasMapDecor) {
+        activeChristmasMapDecor.update(dt);
+      }
+      if (christmasGameplayFx.isEnabled()) {
+        _christmasMoveInput.x = player.pos.x;
+        _christmasMoveInput.z = player.pos.z;
+        _christmasMoveInput.yaw = player.yaw;
+        _christmasMoveInput.walkingOnGround =
+          isMoving && player.onGround && !slideState.active && !isLocalSpectating;
+        christmasGameplayFx.update(dt, _christmasMoveInput);
       }
 
       // Update 3D AudioListener pose only when nearby remote players exist and spatial footsteps are audible
@@ -10518,10 +12069,28 @@ export default function App() {
         });
       }
 
-      // 6. Enemy AI
+      // 6. Enemy AI (Zero-allocation FFA candidate scratch cache when offline FFA is active)
+      const isOfflineFfa =
+        playModeRef.current === 'campaign' && !activeRoom && offlineGameModeRef.current === 'ffa';
+      if (isOfflineFfa) {
+        while (_ffaCandidates.length < enemies.length) {
+          _ffaCandidates.push({ alive: false, x: 0, z: 0 });
+        }
+        _ffaCandidates.length = enemies.length;
+        for (let ci = 0; ci < enemies.length; ci++) {
+          const ce = enemies[ci];
+          _ffaCandidates[ci].alive = ce.alive;
+          _ffaCandidates[ci].x = ce.root.position.x;
+          _ffaCandidates[ci].z = ce.root.position.z;
+        }
+      }
+
       for (let i = enemies.length - 1; i >= 0; i--) {
         const e = enemies[i];
-        if (e.hitFlash > 0) {
+        if (e.frostFreezeTimer > 0) {
+          e.frostFreezeTimer = Math.max(0, e.frostFreezeTimer - dt);
+          e.bodyMat.emissive.setHex(0x38bdf8);
+        } else if (e.hitFlash > 0) {
           e.hitFlash -= dt;
           e.bodyMat.emissive.setHex(
             e.hitFlash > 0 ? 0x991b1b : cheats.espWallhack ? 0x00d9ff : 0x000000
@@ -10541,6 +12110,10 @@ export default function App() {
           e.muzzleFlash.visible = false;
           e.hpBg.visible = false;
           e.hpFill.visible = false;
+          if (e.frostFreezeTimer > 0) {
+            // Hold frozen silhouette briefly for 0.2s before shattering & collapsing
+            continue;
+          }
           e.deathTimer += dt;
           const botDeadPose = computeHumanoidVisualPose({
             alive: false,
@@ -10581,10 +12154,41 @@ export default function App() {
           continue;
         }
 
-        const dx = player.pos.x - e.root.position.x;
-        const dz = player.pos.z - e.root.position.z;
-        const distToPlayer = Math.hypot(dx, dz);
-        const dirToPlayer = _aiDir.set(dx, 0, dz).normalize();
+        let targetBot: EnemyBot | null = null;
+        let targetX = player.pos.x;
+        let targetY = player.pos.y + 1.25;
+        let targetZ = player.pos.z;
+        if (isOfflineFfa) {
+          const sel = selectNearestFfaTarget(
+            i,
+            e.root.position.x,
+            e.root.position.z,
+            player.pos.x,
+            player.pos.z,
+            player.hp > 0,
+            _ffaCandidates
+          );
+          if (sel.kind === 'bot') {
+            targetBot = enemies[sel.index] ?? null;
+            if (targetBot && targetBot.alive) {
+              targetX = targetBot.root.position.x;
+              targetY = targetBot.root.position.y + 1.15 * targetBot.cfg.scale;
+              targetZ = targetBot.root.position.z;
+            } else {
+              targetBot = null;
+            }
+          }
+        }
+
+        const dx = targetX - e.root.position.x;
+        const dz = targetZ - e.root.position.z;
+        const distToTarget = Math.hypot(dx, dz);
+        const distToPlayer = targetBot
+          ? Math.hypot(player.pos.x - e.root.position.x, player.pos.z - e.root.position.z)
+          : distToTarget;
+        const dirToTarget = _aiDir.set(dx, 0, dz);
+        if (distToTarget > 0.0001) dirToTarget.divideScalar(distToTarget);
+        else dirToTarget.set(0, 0, 1);
         const targetCombatYaw = Math.atan2(dx, dz);
 
         e.hpBg.lookAt(camera.position);
@@ -10595,8 +12199,11 @@ export default function App() {
 
         const eyeOrigin = _aiEye.set(e.root.position.x, e.root.position.y + 1.5, e.root.position.z);
         const playerChest = _aiPlayerChest.set(player.pos.x, player.pos.y + 1.25, player.pos.z);
-        const hasLOS = hasLineOfSightToPoint(eyeOrigin.x, eyeOrigin.y, eyeOrigin.z);
-        e.visibleToPlayer = hasLOS;
+        const hasPlayerLOS = hasLineOfSightToPoint(eyeOrigin.x, eyeOrigin.y, eyeOrigin.z);
+        e.visibleToPlayer = hasPlayerLOS;
+        const hasLOS = targetBot
+          ? hasLineOfSight3D(eyeOrigin.x, eyeOrigin.y, eyeOrigin.z, targetX, targetY, targetZ, wallColliders)
+          : hasPlayerLOS;
 
         e.strafeTimer -= dt * e.strafeFrequencyMult;
         if (e.strafeTimer <= 0) {
@@ -10607,17 +12214,17 @@ export default function App() {
         let moveX = 0;
         let moveZ = 0;
         const desiredRange = (e.type === 'rusher' ? 3.2 : 11.5) * e.desiredRangeMult;
-        if (!hasLOS || distToPlayer > desiredRange) {
-          moveX += dirToPlayer.x;
-          moveZ += dirToPlayer.z;
+        if (!hasLOS || distToTarget > desiredRange) {
+          moveX += dirToTarget.x;
+          moveZ += dirToTarget.z;
         }
-        if (hasLOS && distToPlayer < 18) {
-          moveX += -dirToPlayer.z * e.strafeDir * 0.78;
-          moveZ += dirToPlayer.x * e.strafeDir * 0.78;
+        if (hasLOS && distToTarget < 18) {
+          moveX += -dirToTarget.z * e.strafeDir * 0.78;
+          moveZ += dirToTarget.x * e.strafeDir * 0.78;
         }
-        if (distToPlayer < 2.2) {
-          moveX -= dirToPlayer.x * 0.8;
-          moveZ -= dirToPlayer.z * 0.8;
+        if (distToTarget < 2.2) {
+          moveX -= dirToTarget.x * 0.8;
+          moveZ -= dirToTarget.z * 0.8;
         }
 
         for (let j = 0; j < enemies.length; j++) {
@@ -10672,8 +12279,8 @@ export default function App() {
           if (Math.hypot(res.x - oldX, res.z - oldZ) < step * 0.25) {
             e.strafeDir *= -1;
             const sideRes = resolveCircleAABB(
-              oldX - dirToPlayer.z * e.strafeDir * step,
-              oldZ + dirToPlayer.x * e.strafeDir * step,
+              oldX - dirToTarget.z * e.strafeDir * step,
+              oldZ + dirToTarget.x * e.strafeDir * step,
               0.62,
               0,
               wallColliders,
@@ -10696,7 +12303,7 @@ export default function App() {
           targetCombatYaw,
           patrolHeadingYaw,
           hasLOS,
-          distToPlayer,
+          distToTarget,
           dt
         );
         e.combatBlend = stanceState.combatBlend;
@@ -10722,14 +12329,15 @@ export default function App() {
 
         e.fireTimer -= dt;
         // Bot only fires once rifle has transitioned into shouldered combat readiness (combatBlend > 0.65)
-        if (hasLOS && e.combatBlend > 0.65 && distToPlayer < 30 && e.fireTimer <= 0) {
+        if (hasLOS && e.combatBlend > 0.65 && distToTarget < 30 && e.fireTimer <= 0) {
           e.fireTimer = e.fireInterval * (0.85 + Math.random() * 0.35);
           e.muzzleFlash.getWorldPosition(_aiGunTip);
           e.muzzleFlash.visible = true;
           e.muzzleFlash.rotation.z = Math.random() * Math.PI * 2;
           e.muzzleFlashTimer = 0.075;
           e.recoilKickZ = 0.075;
-          spawnEnemyBullet(_aiGunTip, playerChest, e.dmg, e.spread, e.bulletSpeed);
+          const aimPos = targetBot ? _ffaTargetChest.set(targetX, targetY, targetZ) : playerChest;
+          spawnEnemyBullet(_aiGunTip, aimPos, e.dmg, e.spread, e.bulletSpeed, e);
           sound.playEnemyShot(distToPlayer);
         }
       }
@@ -10768,6 +12376,7 @@ export default function App() {
             triggerHapticFeedback(vibrationEnabledRef.current, 'damage');
             screenShake = Math.max(screenShake, 0.028);
             damageShaderFlash = 0.85;
+            triggerChristmasFrostHitFlash(1.0);
             if (damageVignette) {
               damageVignette.style.opacity = '1';
               window.setTimeout(() => {
@@ -10813,8 +12422,10 @@ export default function App() {
               localInspectProgress = -1;
               document.getElementById('btn-ads')?.classList.remove('active-ads');
               if (reloadIndicator) reloadIndicator.style.display = 'none';
-              if (reloadBarFill) reloadBarFill.style.width = '0%';
+              setReloadBarWidth('0%');
               syncSniperScopeState();
+              camera.fov = baseFov;
+              camera.updateProjectionMatrix();
               if (document.pointerLockElement) document.exitPointerLock?.();
               if (isOgModeRef.current) {
                 setOgState((prev) => recordOgMatchResult(prev, score, wave));
@@ -10829,14 +12440,57 @@ export default function App() {
                 headshots: offlineHeadshots,
               });
               clearMatchCosmeticsLock();
+              christmasFrostFlash01 = 0;
               screenStateRef.current = 'gameover';
               document.body.dataset.state = 'gameover';
               setScreenState('gameover');
+              syncChristmasFrostLens();
               scheduleNextFrame();
               return;
             }
           }
           continue;
+        }
+
+        if (isOfflineFfa) {
+          let hitOtherBot = false;
+          for (let j = 0; j < enemies.length; j++) {
+            const other = enemies[j];
+            if (!other.alive || other === b.ownerBot) continue;
+            const bdx = b.mesh.position.x - other.root.position.x;
+            const bdz = b.mesh.position.z - other.root.position.z;
+            const hitRadius = 0.62 * other.cfg.scale;
+            const bodyBottom = other.root.position.y;
+            const bodyTop = other.root.position.y + 2.05 * other.cfg.scale;
+            if (
+              b.mesh.position.y >= bodyBottom &&
+              b.mesh.position.y <= bodyTop &&
+              bdx * bdx + bdz * bdz < hitRadius * hitRadius
+            ) {
+              other.hp -= b.dmg;
+              other.hitFlash = 0.1;
+              spawnParticles(b.mesh.position, 0xff2e4c, 4, 4);
+              b.active = false;
+              b.mesh.visible = false;
+              if (other.hp <= 0) {
+                other.hp = 0;
+                other.alive = false;
+                other.deathTimer = 0;
+                rebuildEnemyHitboxes();
+                addStructuredKillFeed({
+                  killerName: b.ownerBot?.cfg.name || 'بات',
+                  killerTeam: 'bravo',
+                  weaponName: offlineGameModeRef.current === 'sniper' ? 'AWM' : 'Rifle',
+                  victimName: other.cfg.name,
+                  victimTeam: 'bravo',
+                  isHeadshot: false,
+                });
+              }
+              hitOtherBot = true;
+              break;
+            }
+          }
+          if (hitOtherBot) continue;
         }
 
         if (!isPositionFree(b.mesh.position.x, b.mesh.position.z, 0.05) && b.mesh.position.y < 3.5) {
@@ -10948,12 +12602,41 @@ export default function App() {
     }
 
     const onResize = createDebouncedCallback(() => {
-      camera.aspect = window.innerWidth / window.innerHeight;
+      const w = Math.max(1, window.innerWidth);
+      const h = Math.max(1, window.innerHeight);
+      camera.aspect = w / h;
       camera.updateProjectionMatrix();
       rebuildRenderTarget();
+      if (screenStateRef.current === 'playing' || screenStateRef.current === 'paused') {
+        ensureRendererReadyAndPaintFrame();
+      }
       wakeRenderLoop(true);
     }, 120);
     window.addEventListener('resize', onResize);
+
+    // WebGL context loss/restore protection so mobile GPU resets never leave a black canvas
+    const onWebGlContextLost = (ev: Event) => {
+      ev.preventDefault();
+      cancelAnimationFrame(frameId);
+      clearTimeout(frameId);
+      mainLoopRunning = false;
+    };
+    const onWebGlContextRestored = () => {
+      rebuildRenderTarget();
+      applyShadowSettings();
+      applyLightingSettings();
+      scene.traverse((obj) => {
+        const mesh = obj as THREE.Mesh;
+        if (mesh.material) {
+          if (Array.isArray(mesh.material)) mesh.material.forEach((m) => (m.needsUpdate = true));
+          else mesh.material.needsUpdate = true;
+        }
+      });
+      ensureRendererReadyAndPaintFrame();
+      wakeRenderLoop(true);
+    };
+    renderer.domElement.addEventListener('webglcontextlost', onWebGlContextLost, false);
+    renderer.domElement.addEventListener('webglcontextrestored', onWebGlContextRestored, false);
 
     // Pause heavy WebGL rendering & stepping when tab/app goes to background; resume with zero dt jump
     const onVisibilityChange = () => {
@@ -10965,17 +12648,30 @@ export default function App() {
         Object.keys(keys).forEach((k) => (keys[k] = false));
         resetTouchInputState();
       } else {
+        if (screenStateRef.current === 'playing') {
+          ensureRendererReadyAndPaintFrame();
+        }
         wakeRenderLoop(false);
       }
     };
     document.addEventListener('visibilitychange', onVisibilityChange);
 
+    const unsubscribeAdminTheme3d = subscribeUiV4AdminTheme(() => {
+      syncChristmasMapDecor(screenStateRef.current !== 'title');
+      syncChristmasFrostLens();
+    });
+
     setBootProgress({ pct: 100, labelFa: 'آماده است', ready: true });
     scheduleNextFrame();
 
     return () => {
+      sound.stopChristmasMusicBox();
+      window.clearTimeout(christmasFrostFlashTimer);
+      unsubscribeAdminTheme3d();
       cancelAnimationFrame(frameId);
       clearTimeout(frameId);
+      renderer.domElement.removeEventListener('webglcontextlost', onWebGlContextLost, false);
+      renderer.domElement.removeEventListener('webglcontextrestored', onWebGlContextRestored, false);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       voiceManager.dispose();
       peerManager.dispose();
@@ -10996,6 +12692,8 @@ export default function App() {
       adTextureCache.clear();
       adPendingLoads.clear();
       scene.remove(adBillboardGroup);
+      disposeChristmasMapDecor();
+      christmasGameplayFx.dispose();
       clearArenaMap();
       enemies.forEach((e) => disposeEnemyBot(e));
       enemies.length = 0;
@@ -11042,14 +12740,21 @@ export default function App() {
       weaponMatLib.dispose();
       infernoAkModel?.dispose();
       infernoVfxPool.dispose();
+      candyCaneAkModel?.dispose();
+      candyCaneVfxPool.dispose();
       voidSniperModel?.dispose();
       voidVfxPool.dispose();
+      frostbiteSniperModel?.dispose();
+      frostbiteVfxPool.dispose();
       tempestLmgModel?.dispose();
+      sakuraLmgModel?.dispose();
       tempestVfxPool.dispose();
       eclipseShotgunModel?.dispose();
       eclipseVfxPool.dispose();
       sakuraKatanaModel?.dispose();
       sakuraVfxPool.dispose();
+      frostbiteKatanaModel?.dispose();
+      frostbiteKatanaVfxPool.dispose();
       novaDragonRpgModel?.dispose();
       novaDragonVfxPool.dispose();
       scene.remove(shellInstancedMesh);
@@ -11067,6 +12772,29 @@ export default function App() {
       katanaArcGeo.dispose();
       decalGeo.dispose();
       decalMat.dispose();
+      weaponRecoilGroup.remove(muzzleFlashGroup);
+      fp1.geometry.dispose();
+      fp2.geometry.dispose();
+      fp3.geometry.dispose();
+      flashMat.dispose();
+      flashTex.dispose();
+      scene.remove(laserDotMesh);
+      laserDotMesh.geometry.dispose();
+      (laserDotMesh.material as THREE.Material).dispose();
+      if (sharedTutorialResources) {
+        sharedTutorialResources.baseMat.dispose();
+        sharedTutorialResources.boardMat.dispose();
+        sharedTutorialResources.outerRingMat.dispose();
+        sharedTutorialResources.midRingMat.dispose();
+        sharedTutorialResources.bullseyeMat.dispose();
+        sharedTutorialResources.baseGeo.dispose();
+        sharedTutorialResources.poleGeo.dispose();
+        sharedTutorialResources.boardGeo.dispose();
+        sharedTutorialResources.ringOuterGeo.dispose();
+        sharedTutorialResources.ringMidGeo.dispose();
+        sharedTutorialResources.bullseyeGeo.dispose();
+        sharedTutorialResources = null;
+      }
       postQuadGeo.dispose();
       postMat.dispose();
       envRT?.dispose();
@@ -11261,22 +12989,31 @@ export default function App() {
           meta,
           allowed: Boolean(trainingConfig.enabledWeapons[meta.id]),
         }))
-      : loadout.map((wId, slotPosition) => {
-          const weaponIdx = Math.max(
-            0,
-            WEAPON_CATALOG.findIndex((w) => w.id === wId)
-          );
-          const meta = WEAPON_CATALOG[weaponIdx] ?? WEAPON_CATALOG[0];
-          return {
-            weaponIdx,
-            keyLabel: slotPosition + 1,
-            meta,
-            allowed: true,
-          };
-        });
+      : playMode === 'campaign' && !onlineRoom && offlineGameMode === 'sniper'
+        ? (() => {
+            const sniperIdx = Math.max(
+              0,
+              WEAPON_CATALOG.findIndex((w) => w.id === 'sniper')
+            );
+            const meta = WEAPON_CATALOG[sniperIdx] ?? WEAPON_CATALOG[0];
+            return [{ weaponIdx: sniperIdx, keyLabel: 1, meta, allowed: true }];
+          })()
+        : loadout.map((wId, slotPosition) => {
+            const weaponIdx = Math.max(
+              0,
+              WEAPON_CATALOG.findIndex((w) => w.id === wId)
+            );
+            const meta = WEAPON_CATALOG[weaponIdx] ?? WEAPON_CATALOG[0];
+            return {
+              weaponIdx,
+              keyLabel: slotPosition + 1,
+              meta,
+              allowed: true,
+            };
+          });
 
   const uiV3StateSnapshot: UiV3StateSnapshot | null = useMemo(() => {
-    if (effectiveUiVersion !== 'v3') return null;
+    if (effectiveUiVersion !== 'v3' && effectiveUiVersion !== 'v4') return null;
     return {
       appVersion: APP_VERSION,
       buildDate: BUILD_DATE,
@@ -11313,8 +13050,10 @@ export default function App() {
       hudOpacity,
       crosshairSize,
       crosshairStyle,
+      crosshairColor,
       showLeanHudButtons,
       botDifficulty,
+      offlineGameMode,
       aimAssistStrength,
       autoReloadEnabled,
       vibrationEnabled,
@@ -11338,6 +13077,8 @@ export default function App() {
       cheatPasswordInput,
       cheatPassError,
       cosmeticsState,
+      dailyMissions: dailyMissionsState,
+      christmasEvent: christmasEventState,
     };
   }, [
     effectiveUiVersion,
@@ -11371,8 +13112,10 @@ export default function App() {
     hudOpacity,
     crosshairSize,
     crosshairStyle,
+    crosshairColor,
     showLeanHudButtons,
     botDifficulty,
+    offlineGameMode,
     aimAssistStrength,
     autoReloadEnabled,
     vibrationEnabled,
@@ -11396,12 +13139,15 @@ export default function App() {
     cheatPasswordInput,
     cheatPassError,
     cosmeticsState,
+    dailyMissionsState,
+    christmasEventState,
   ]);
 
   const handleUiV3Action = useCallback(
     (action: UiV3Action) => {
       switch (action.type) {
         case 'START_OFFLINE':
+          if (isUiV3PlayActionBlocked(effectiveUiVersionRef.current)) break;
           engineApiRef.current?.startSession('campaign');
           break;
         case 'RESUME_SESSION':
@@ -11414,12 +13160,14 @@ export default function App() {
           engineApiRef.current?.returnToTitle();
           break;
         case 'OPEN_ONLINE':
+          if (isUiV3PlayActionBlocked(effectiveUiVersionRef.current)) break;
           openModalUrgent('online', () => {
             setShowSettingsModal(false);
             setShowOnlineModal(true);
           });
           break;
         case 'OPEN_TRAINING':
+          if (isUiV3PlayActionBlocked(effectiveUiVersionRef.current)) break;
           openModalUrgent('training', () => {
             setShowSettingsModal(false);
             setShowTrainingModal(true);
@@ -11440,12 +13188,18 @@ export default function App() {
           });
           break;
         case 'OPEN_SETTINGS':
-          openModalUrgent('settings-v3', () => {
-            setShowSettingsModal(true);
-          });
+          openModalUrgent(
+            effectiveUiVersionRef.current === 'v4' ? 'settings-v4' : 'settings-v3',
+            () => {
+              setShowSettingsModal(true);
+            }
+          );
           break;
         case 'CLOSE_SETTINGS':
           setShowSettingsModal(false);
+          if (screenStateRef.current === 'paused') {
+            engineApiRef.current?.resumeSession();
+          }
           break;
         case 'OPEN_LAYOUT_EDITOR':
           openModalUrgent('layout-editor', () => {
@@ -11492,6 +13246,11 @@ export default function App() {
         case 'TOGGLE_LOADOUT_WEAPON':
           handleToggleLoadoutWeapon(action.weaponId);
           break;
+        case 'SET_LOADOUT_SLOT': {
+          const next = replaceUiV4LoadoutSlot(loadoutRef.current, action.slotIndex, action.weaponId);
+          engineApiRef.current?.setLoadout(next);
+          break;
+        }
         case 'RESET_LOADOUT':
           engineApiRef.current?.setLoadout(DEFAULT_LOADOUT);
           break;
@@ -11555,11 +13314,17 @@ export default function App() {
         case 'SET_CROSSHAIR_STYLE':
           handleChangeCrosshairStyle(action.style);
           break;
+        case 'SET_CROSSHAIR_COLOR':
+          handleChangeCrosshairColor(action.color);
+          break;
         case 'SET_SHOW_LEAN_BUTTONS':
           handleToggleLeanHudButtons(action.enabled);
           break;
         case 'SET_BOT_DIFFICULTY':
           engineApiRef.current?.setBotDifficulty(action.difficulty);
+          break;
+        case 'SET_OFFLINE_GAME_MODE':
+          handleChangeOfflineGameMode(action.mode);
           break;
         case 'SET_AIM_ASSIST_STRENGTH':
           handleChangeAimAssistStrength(action.value);
@@ -11636,6 +13401,68 @@ export default function App() {
         case 'EQUIP_REDEEM_REWARD':
           handleEquipRewardFromRedeem(action.rewardId);
           break;
+        case 'CLAIM_DAILY_MISSION': {
+          const res = claimDailyMissionReward(dailyMissionsStateRef.current, action.missionId);
+          dailyMissionsStateRef.current = res.state;
+          saveDailyMissionsState(res.state);
+          setDailyMissionsState(res.state);
+          if (res.grantedSpins > 0) {
+            const nextCos = awardFreeSpins(cosmeticsStateRef.current, res.grantedSpins);
+            cosmeticsStateRef.current = nextCos;
+            saveCosmeticsState(nextCos);
+            setCosmeticsState(nextCos);
+            showSpinToast(`+${res.grantedSpins} اسپین رایگان (پاداش ماموریت)`);
+          }
+          break;
+        }
+        case 'CLAIM_CHRISTMAS_EVENT_MISSION': {
+          const res = claimChristmasEventMission(christmasEventStateRef.current, action.missionId);
+          christmasEventStateRef.current = res.state;
+          saveChristmasEventState(res.state);
+          setChristmasEventState(res.state);
+          if (res.grantedSpins > 0) {
+            const nextCos = awardFreeSpins(cosmeticsStateRef.current, res.grantedSpins);
+            cosmeticsStateRef.current = nextCos;
+            saveCosmeticsState(nextCos);
+            setCosmeticsState(nextCos);
+            showSpinToast(`+${res.grantedSpins} اسپین رایگان کریسمس`);
+          }
+          break;
+        }
+        case 'CLAIM_CHRISTMAS_GRAND_REWARD': {
+          if (
+            christmasEventStateRef.current.grandRewardClaimed ||
+            cosmeticsStateRef.current.ownedIds.includes(EPIC_M249_SAKURA_ID)
+          ) {
+            break;
+          }
+          const adminTheme = getUiV4AdminThemeState();
+          const allowAdminPreviewClaim =
+            Boolean(action.adminPreview) && adminTheme.unlocked && adminTheme.theme === 'christmas';
+          const res = claimChristmasGrandReward(christmasEventStateRef.current, {
+            allowAdminPreviewClaim,
+          });
+          christmasEventStateRef.current = res.state;
+          saveChristmasEventState(res.state);
+          setChristmasEventState(res.state);
+          if (res.grantedSkinId) {
+            const unlocked = unlockCosmeticItem(cosmeticsStateRef.current, res.grantedSkinId).state;
+            cosmeticsStateRef.current = unlocked;
+            saveCosmeticsState(unlocked);
+            setCosmeticsState(unlocked);
+            engineApiRef.current?.playSakuraAnimeChime('equip');
+            showSpinToast('اسکین اپیک M249 ساکورا کریمسون دریافت شد!');
+          }
+          break;
+        }
+        case 'EQUIP_SAKURA_M249': {
+          handleEquipCosmetic('m249_skin', EPIC_M249_SAKURA_ID);
+          break;
+        }
+        case 'PLAY_SAKURA_ANIME_SFX': {
+          engineApiRef.current?.playSakuraAnimeChime(action.context);
+          break;
+        }
         case 'FEEDBACK': {
           const mappedKind: UiFeedbackKind =
             action.kind === 'confirm' ? 'primary' : action.kind === 'cancel' ? 'back' : action.kind;
@@ -11694,7 +13521,9 @@ export default function App() {
       handleChangeHudLayoutPreset,
       handleChangeCrosshairSize,
       handleChangeCrosshairStyle,
+      handleChangeCrosshairColor,
       handleToggleLeanHudButtons,
+      handleChangeOfflineGameMode,
       handleChangeAimAssistStrength,
       handleToggleAutoReload,
       handleToggleVibration,
@@ -11708,8 +13537,13 @@ export default function App() {
       handleResetAllSettings,
       handleUnlockRewardFromRedeem,
       handleEquipRewardFromRedeem,
+      handleEquipCosmetic,
       handleUiFeedback,
     ]
+  );
+
+  const isOnlineMatchOver = Boolean(
+    onlineRoom && isRoundBasedMode(onlineRoom.mode) && onlineRoom.roundPhase === 'match_over'
   );
 
   return (
@@ -11722,6 +13556,9 @@ export default function App() {
           <div className="boot-loading-card">
             <div className="boot-loading-title">
               BODY<span>CAM</span> VANGUARD
+            </div>
+            <div className="text-[11px] tracking-wide text-slate-400/90 mt-0.5" dir="ltr" data-testid="boot-creator-credit">
+              by {APP_CREATOR}
             </div>
             {bootError ? (
               <div data-testid="boot-error-panel" className="mt-3 flex flex-col gap-3">
@@ -11809,6 +13646,51 @@ export default function App() {
       </div>
 
       <div id="damage-vignette" />
+      <div
+        id="christmas-frost-lens"
+        data-testid="christmas-frost-lens"
+        aria-hidden="true"
+      >
+        <svg
+          className="christmas-frost-svg"
+          viewBox="0 0 1000 562"
+          preserveAspectRatio="none"
+          fill="none"
+        >
+          {/* Ultra-lightweight 4-corner crystalline frost rime & ice-fern dendrites (center stays 100% clear) */}
+          <defs>
+            <g id="xmas-frost-corner">
+              <path
+                d="M0 0 L92 34 M0 28 L66 56 M0 68 L42 86 M36 0 L76 26 M84 0 L118 18"
+                stroke="rgba(240,249,255,0.72)"
+                strokeWidth="1.15"
+                strokeLinecap="round"
+              />
+              <path
+                d="M28 11 L46 4 M44 16 L39 34 M62 23 L78 16 M64 24 L58 42 M20 37 L38 30 M36 44 L31 62 M16 75 L30 68 M54 12 L68 6 M22 52 L14 70 M90 8 L108 4"
+                stroke="rgba(224,242,254,0.62)"
+                strokeWidth="0.85"
+                strokeLinecap="round"
+              />
+              <path
+                d="M12 18 L24 24 M48 28 L57 35 M72 12 L84 20 M28 56 L40 62 M8 94 L24 88 M126 0 L106 12"
+                stroke="rgba(186,230,253,0.48)"
+                strokeWidth="0.7"
+                strokeLinecap="round"
+              />
+              <polygon points="18,14 22,12 24,17 19,19" fill="rgba(240,249,255,0.45)" />
+              <polygon points="48,18 53,15 54,21 49,23" fill="rgba(224,242,254,0.38)" />
+              <polygon points="12,50 17,48 18,54 13,55" fill="rgba(240,249,255,0.4)" />
+              <polygon points="74,9 80,7 81,12 75,13" fill="rgba(224,242,254,0.34)" />
+              <polygon points="30,68 35,66 36,71 31,72" fill="rgba(186,230,253,0.32)" />
+            </g>
+          </defs>
+          <use href="#xmas-frost-corner" />
+          <use href="#xmas-frost-corner" transform="translate(1000 0) scale(-1 1)" />
+          <use href="#xmas-frost-corner" transform="translate(0 562) scale(1 -1)" />
+          <use href="#xmas-frost-corner" transform="translate(1000 562) scale(-1 -1)" />
+        </svg>
+      </div>
       <div id="power-vignette" />
       <div id="pickup-flash" />
       <div
@@ -11819,6 +13701,11 @@ export default function App() {
       <div
         id="void-kill-flash"
         className={voidEdgeFlash !== 'none' ? `active is-${voidEdgeFlash}` : undefined}
+        aria-hidden="true"
+      />
+      <div
+        id="frostbite-kill-flash"
+        className={frostbiteEdgeFlash !== 'none' ? `active is-${frostbiteEdgeFlash}` : undefined}
         aria-hidden="true"
       />
       <div
@@ -11838,10 +13725,15 @@ export default function App() {
         </div>
       )}
 
-      {/* Sniper 8X Optical Scope Reticle Overlay (Futuristic Holographic for Void Piercer; Classic Mil-Dot for Default — Identical FOV & Gameplay) */}
-      {isSniperScoped && (screenState === 'playing' || screenState === 'paused') && (
+      {/* Sniper 8X Optical Scope Reticle Overlay (Futuristic Holographic / Open Chip Frostbite / Classic Mil-Dot — Identical FOV & Gameplay) */}
+      {isSniperScoped && !isOnlineMatchOver && (screenState === 'playing' || screenState === 'paused') && (
         ogFeatures.skinsAndCollection && gameplayEquipped.sniper_skin === LEGENDARY_SNIPER_ID ? (
           <VoidSniperScope
+            simplified={reducedMotion || gfxState.preset === 'low' || gfxState.preset === 'potato'}
+          />
+        ) : ogFeatures.skinsAndCollection &&
+          gameplayEquipped.sniper_skin === LEGENDARY_SNIPER_CHRISTMAS_ID ? (
+          <FrostbiteSniperScope
             simplified={reducedMotion || gfxState.preset === 'low' || gfxState.preset === 'potato'}
           />
         ) : (
@@ -11888,14 +13780,14 @@ export default function App() {
       )}
 
       {/* Exclusive Mythic SPAS-12 Eclipse Breacher Holographic Ring ADS Sight (Purely Cosmetic; Identical FOV & Sensitivity) */}
-      {isEclipseAdsSight && (screenState === 'playing' || screenState === 'paused') && (
+      {isEclipseAdsSight && !isOnlineMatchOver && (screenState === 'playing' || screenState === 'paused') && (
         <EclipseShotgunSight
           simplified={reducedMotion || gfxState.preset === 'low' || gfxState.preset === 'potato'}
         />
       )}
 
       {/* Exclusive Mythic M249 Tempest Aegis Holographic Wing ADS Sight (Purely Cosmetic; Identical FOV & Sensitivity) */}
-      {isTempestAdsSight && (screenState === 'playing' || screenState === 'paused') && (
+      {isTempestAdsSight && !isOnlineMatchOver && (screenState === 'playing' || screenState === 'paused') && (
         <TempestLmgSight
           simplified={reducedMotion || gfxState.preset === 'low' || gfxState.preset === 'potato'}
         />
@@ -12187,6 +14079,12 @@ export default function App() {
                   autoplayBlocked={voiceState.autoplayBlocked}
                   onUnlockAudio={handleUnlockVoiceAudio}
                 />
+              ) : effectiveUiVersion === 'v4' ? (
+                <VoiceSpeakersV4
+                  speakingNames={hudVoiceSpeakingNames.map((s) => s.label)}
+                  autoplayBlocked={voiceState.autoplayBlocked}
+                  onUnlockAudio={handleUnlockVoiceAudio}
+                />
               ) : (
                 <div className="hud-voice-speakers" data-testid="hud-voice-speakers" dir="rtl">
                   {voiceState.speakingPlayerIds.map((sid) => {
@@ -12244,6 +14142,19 @@ export default function App() {
         {/* Single-Line Ultra-Compact Top-Center Team Round Scoreboard (<= 6vh height) */}
         {effectiveUiVersion === 'v3' ? (
           <RoundBarV3
+            playMode={playMode}
+            mode={onlineRoom?.mode ?? null}
+            alphaScore={onlineRoom?.alphaScore}
+            bravoScore={onlineRoom?.bravoScore}
+            currentRound={onlineRoom?.currentRound}
+            targetWinRounds={onlineRoom?.targetWinRounds}
+            roundPhase={onlineRoom?.roundPhase}
+            roundTimeRemainingSec={onlineRoom?.roundTimeRemainingSec}
+            roundCountdownSec={roundCountdownSec}
+            matchWinnerTeam={onlineRoom?.matchWinnerTeam}
+          />
+        ) : effectiveUiVersion === 'v4' ? (
+          <RoundBarV4
             playMode={playMode}
             mode={onlineRoom?.mode ?? null}
             alphaScore={onlineRoom?.alphaScore}
@@ -12314,29 +14225,41 @@ export default function App() {
           )
         )}
 
-        {/* 3-Second Round Start Countdown Overlay */}
-        {effectiveUiVersion === 'v3' ? (
-          <RoundCountdownV3
-            roundCountdownSec={roundCountdownSec}
-            mode={onlineRoom?.mode ?? null}
-            currentRound={onlineRoom?.currentRound}
-          />
-        ) : (
-          roundCountdownSec > 0 && onlineRoom && isRoundBasedMode(onlineRoom.mode) && (
-            <div className="round-countdown-overlay" data-testid="round-countdown-overlay" dir="rtl">
-              <div key={roundCountdownSec} className="round-countdown-digit" data-testid="round-countdown-digit">
-                {['۰', '۱', '۲', '۳'][roundCountdownSec] ?? roundCountdownSec}
+        {/* Centered Vertical Stack for Round Alert Banner + 3-2-1 Countdown (zero overlap) */}
+        <div className="hud-center-stage" data-testid="hud-center-stage" dir="rtl">
+          <div id="center-alert" dir="rtl">
+            <div className="title" id="center-alert-text" />
+          </div>
+
+          {/* 3-Second Round Start Countdown Overlay */}
+          {effectiveUiVersion === 'v3' ? (
+            <RoundCountdownV3
+              roundCountdownSec={roundCountdownSec}
+              mode={onlineRoom?.mode ?? null}
+              currentRound={onlineRoom?.currentRound}
+            />
+          ) : effectiveUiVersion === 'v4' ? (
+            <RoundCountdownV4
+              roundCountdownSec={roundCountdownSec}
+              mode={onlineRoom?.mode ?? null}
+              currentRound={onlineRoom?.currentRound}
+            />
+          ) : (
+            roundCountdownSec > 0 && onlineRoom && isRoundBasedMode(onlineRoom.mode) && (
+              <div className="round-countdown-overlay" data-testid="round-countdown-overlay" dir="rtl">
+                <div key={roundCountdownSec} className="round-countdown-digit" data-testid="round-countdown-digit">
+                  {['۰', '۱', '۲', '۳'][roundCountdownSec] ?? roundCountdownSec}
+                </div>
               </div>
-              <div className="round-countdown-label">
-                راند {onlineRoom.currentRound ?? 1}
-              </div>
-            </div>
-          )
-        )}
+            )
+          )}
+        </div>
 
         {/* Lightweight 2-Second Spawn Protection Indicator */}
         {effectiveUiVersion === 'v3' ? (
           <SpawnProtectionV3 visible={localSpawnProtected && !spectatorInfo.active && roundCountdownSec === 0} />
+        ) : effectiveUiVersion === 'v4' ? (
+          <SpawnProtectionV4 visible={localSpawnProtected && !spectatorInfo.active && roundCountdownSec === 0} />
         ) : (
           localSpawnProtected && !spectatorInfo.active && roundCountdownSec === 0 && (
             <div className="spawn-protection-badge" data-testid="spawn-protection-badge" dir="rtl">
@@ -12349,6 +14272,14 @@ export default function App() {
         {/* Post-Death Spectator Banner */}
         {effectiveUiVersion === 'v3' ? (
           <SpectatorBannerV3
+            active={spectatorInfo.active}
+            targetName={spectatorInfo.targetName}
+            targetTeam={spectatorInfo.targetTeam}
+            aliveCount={spectatorInfo.aliveCount}
+            onNextTarget={handleCycleSpectator}
+          />
+        ) : effectiveUiVersion === 'v4' ? (
+          <SpectatorBannerV4
             active={spectatorInfo.active}
             targetName={spectatorInfo.targetName}
             targetTeam={spectatorInfo.targetTeam}
@@ -12472,6 +14403,13 @@ export default function App() {
         {/* Subtle Mid-Match Reconnect Banner (30s Grace Window) */}
         {effectiveUiVersion === 'v3' ? (
           <ReconnectBannerV3
+            localActive={clientReconnecting.active}
+            localRemainingSec={clientReconnecting.remainingSec}
+            players={onlineRoom?.players}
+            nowMs={reconnectTickNow}
+          />
+        ) : effectiveUiVersion === 'v4' ? (
+          <ReconnectBannerV4
             localActive={clientReconnecting.active}
             localRemainingSec={clientReconnecting.remainingSec}
             players={onlineRoom?.players}
@@ -12642,173 +14580,7 @@ export default function App() {
             <RoundIntermissionV3 onlineRoom={onlineRoom} />
           )}
 
-        {/* Post-Match Result, Rematch & Map Voting Overlay (Round-Based Match Over) */}
-        {screenState === 'playing' &&
-          onlineRoom &&
-          isRoundBasedMode(onlineRoom.mode) &&
-          onlineRoom.roundPhase === 'match_over' &&
-          (effectiveUiVersion === 'v3' ? (
-            <MatchResultV3
-              onlineRoom={onlineRoom}
-              localOnlinePlayerId={localOnlinePlayerId}
-              cheatConfig={cheatConfig}
-              onVoteMap={(m) => engineApiRef.current?.voteOnlineMap(m)}
-              onVoteRematch={(ready) => engineApiRef.current?.voteOnlineRematch(ready)}
-              onExit={() => {
-                engineApiRef.current?.leaveOnlineRoom();
-                engineApiRef.current?.returnToTitle();
-              }}
-            />
-          ) : (() => {
-            const activePlayers = onlineRoom.players.filter((p) => !p.disconnected && !p.isBot);
-            const readyIds = new Set(onlineRoom.rematchReadyPlayerIds || []);
-            const readyCount = activePlayers.filter((p) => readyIds.has(p.id)).length;
-            const iAmReady = Boolean(localOnlinePlayerId && readyIds.has(localOnlinePlayerId));
-            const winnerTeam: TeamId = onlineRoom.matchWinnerTeam || 'alpha';
-            const voteRes = resolveMapVoteWinner(onlineRoom as unknown as AuthoritativeRoomState);
-            const myMapVote = localOnlinePlayerId ? onlineRoom.mapVotes?.[localOnlinePlayerId] : undefined;
-            const winningMapName = (MAP_LIST.find((m) => m.id === voteRes.winnerMapId)?.nameFa || '').split(' (')[0];
-            const summaryStats = computeMatchSummaryStats(
-              onlineRoom.players.map((p) => ({
-                id: p.id,
-                name: p.name,
-                team: p.team || 'alpha',
-                kills: p.kills,
-                deaths: p.deaths ?? 0,
-                shotsFired: p.shotsFired ?? 0,
-                shotsHit: p.shotsHit ?? 0,
-                headshots: p.headshots ?? 0,
-                score: p.score ?? 0,
-              }))
-            );
-
-            return (
-              <div className="match-result-overlay" data-testid="match-result-overlay" dir="rtl">
-                <div className="match-result-card">
-                  <div className="mr-kicker">پایان مسابقه · خلاصه آمار</div>
-                  <div className="mr-winner" style={{ color: getTeamColor(winnerTeam) }}>
-                    برنده: {getTeamNameFa(winnerTeam)}
-                  </div>
-                  <div className="mr-score-line">
-                    <span style={{ color: getTeamColor('alpha') }}>آلفا {onlineRoom.alphaScore ?? 0}</span>
-                    <span className="hud-sep">—</span>
-                    <span style={{ color: getTeamColor('bravo') }}>{onlineRoom.bravoScore ?? 0} براوو</span>
-                  </div>
-
-                  {summaryStats.mvp && (
-                    <div className="mr-mvp-banner" data-testid="post-match-mvp-banner">
-                      <span className="mr-mvp-label">بهترین بازیکن (MVP)</span>
-                      <strong style={{ color: getTeamColor(summaryStats.mvp.team) }}>
-                        {summaryStats.mvp.name}
-                      </strong>
-                      <span className="mr-mvp-meta">
-                        {summaryStats.mvp.kills} کشتن · دقت {summaryStats.mvp.accuracyPct}% · {summaryStats.mvp.headshots} هدشات
-                      </span>
-                    </div>
-                  )}
-
-                  <table className="sb-table mr-table" data-testid="post-match-stats-table">
-                    <thead>
-                      <tr>
-                        <th>بازیکن</th>
-                        <th>تیم</th>
-                        <th>کشتن</th>
-                        <th>مرگ</th>
-                        <th>دقت</th>
-                        <th>هدشات</th>
-                        <th>وضعیت</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {summaryStats.rows.map((row) => {
-                        const rawP = onlineRoom.players.find((pl) => pl.id === row.id);
-                        const isReady = readyIds.has(row.id);
-                        return (
-                          <tr key={row.id} className={row.isMvp ? 'mr-row-mvp' : undefined}>
-                            <td className="sb-name-cell">
-                              <span className="sb-dot" style={{ background: getTeamColor(row.team) }} />
-                              <span>{row.name}</span>
-                              {row.isMvp && <span className="sb-tag mr-mvp-tag">MVP</span>}
-                            </td>
-                            <td style={{ color: getTeamColor(row.team), fontWeight: 700 }}>
-                              {row.team === 'alpha' ? 'آلفا' : 'براوو'}
-                            </td>
-                            <td className="sb-num">{row.kills}</td>
-                            <td className="sb-num">{row.deaths}</td>
-                            <td className="sb-num">{row.accuracyPct}%</td>
-                            <td className="sb-num">{row.headshots}</td>
-                            <td className="sb-num" style={{ color: isReady ? '#34d399' : '#94a3b8' }}>
-                              {rawP?.disconnected ? 'قطع' : isReady ? 'آماده' : 'منتظر'}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-
-                  {/* Post-Match Map Voting for Next Rematch */}
-                  <div className="map-vote-box" data-testid="rematch-map-vote-bar">
-                    <div className="map-vote-header">
-                      <span>رأی‌گیری مپ برای دست بعد ({voteRes.totalVotes} رأی)</span>
-                      <span className="map-vote-status">
-                        {voteRes.totalVotes === 0
-                          ? 'در صورت تساوی، میزبان تصمیم می‌گیرد'
-                          : voteRes.isTie
-                            ? `تساوی — انتخاب میزبان: ${winningMapName}`
-                            : `مپ بعدی: ${winningMapName}`}
-                      </span>
-                    </div>
-                    <div className="map-vote-grid">
-                      {MAP_LIST.map((m) => {
-                        const count = voteRes.counts[m.id] || 0;
-                        const voted = myMapVote === m.id;
-                        const leading = voteRes.totalVotes > 0 && voteRes.winnerMapId === m.id;
-                        const shortName = m.nameFa.split(' (')[0];
-                        return (
-                          <button
-                            key={m.id}
-                            type="button"
-                            data-testid={`rematch-map-vote-${m.id}`}
-                            className={`map-vote-chip${voted ? ' voted' : ''}${leading ? ' leading' : ''}`}
-                            onClick={() => engineApiRef.current?.voteOnlineMap(m.id)}
-                          >
-                            <span className="mv-name">{shortName}</span>
-                            <span className="mv-count">{count}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  <div className="mr-ready-counter" data-testid="rematch-ready-counter">
-                    {readyCount} از {activePlayers.length} بازیکن آماده بازی دوباره است
-                  </div>
-
-                  <div className="mr-actions">
-                    <button
-                      type="button"
-                      data-testid="btn-rematch-ready"
-                      className={`primary-btn mr-btn${iAmReady ? ' ready-confirmed' : ''}`}
-                      onClick={() => engineApiRef.current?.voteOnlineRematch(!iAmReady)}
-                    >
-                      {iAmReady ? 'آماده‌اید (در انتظار بقیه...)' : 'بازی دوباره'}
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="btn-match-exit"
-                      className="secondary-btn mr-btn"
-                      onClick={() => {
-                        engineApiRef.current?.leaveOnlineRoom();
-                        engineApiRef.current?.returnToTitle();
-                      }}
-                    >
-                      خروج
-                    </button>
-                  </div>
-                </div>
-              </div>
-            );
-          })())}
+        {/* Post-Match Result Overlay is mounted outside #hud below so its z-index strictly exceeds HUD & scope layers */}
 
         <div id="kill-feed" data-testid="kill-feed" dir="rtl" />
 
@@ -12817,6 +14589,7 @@ export default function App() {
           id="crosshair"
           data-testid="hud-crosshair"
           data-crosshair-style={crosshairStyle}
+          data-crosshair-color={crosshairColor}
           data-crosshair-scale={crosshairSize}
           className={crosshairStyle === 'dot' ? 'style-dot' : 'style-cross'}
         >
@@ -12844,9 +14617,7 @@ export default function App() {
           </div>
         </div>
 
-        <div id="center-alert" dir="rtl">
-          <div className="title" id="center-alert-text" />
-        </div>
+        {/* #center-alert is mounted inside .hud-center-stage above so round alerts never overlap the 3-2-1 countdown */}
 
         {/* Bottom-Center Minimal Vitals, Ammo & Active-Highlight Weapon Bar */}
         <div className="hud-bottom-center">
@@ -13040,6 +14811,35 @@ export default function App() {
           </div>
         </div>
       </div>
+
+      {/* Post-Match Result, Rematch & Map Voting Overlay — mounted outside #hud so z-index: 90 strictly exceeds HUD & all Scope/ADS layers */}
+      {screenState === 'playing' &&
+        isOnlineMatchOver &&
+        onlineRoom &&
+        (effectiveUiVersion === 'v3' ? (
+          <MatchResultV3
+            onlineRoom={onlineRoom}
+            localOnlinePlayerId={localOnlinePlayerId}
+            cheatConfig={cheatConfig}
+            onVoteMap={(m) => engineApiRef.current?.voteOnlineMap(m)}
+            onVoteRematch={(ready) => engineApiRef.current?.voteOnlineRematch(ready)}
+            onExit={() => {
+              engineApiRef.current?.leaveOnlineRoom();
+              engineApiRef.current?.returnToTitle();
+            }}
+          />
+        ) : (
+          <PostMatchResultOverlay
+            onlineRoom={onlineRoom}
+            localOnlinePlayerId={localOnlinePlayerId}
+            onVoteMap={(m) => engineApiRef.current?.voteOnlineMap(m)}
+            onVoteRematch={(ready) => engineApiRef.current?.voteOnlineRematch(ready)}
+            onExit={() => {
+              engineApiRef.current?.leaveOnlineRoom();
+              engineApiRef.current?.returnToTitle();
+            }}
+          />
+        ))}
 
       {/* Mobile Multi-Touch Controls (Customizable Drag/Scale/Opacity Positions) */}
       <div
@@ -13414,9 +15214,10 @@ export default function App() {
         </button>
       </div>
 
-      {/* Subtle Mythic Inspect Chip when actively holding Mythic M249 or Mythic SPAS-12 (Hidden during ADS overlays) */}
+      {/* Subtle Mythic Inspect Chip when actively holding Mythic M249 or Mythic SPAS-12 (Hidden during ADS overlays & Match Over) */}
       {ogFeatures.skinsAndCollection &&
         screenState === 'playing' &&
+        !isOnlineMatchOver &&
         !showLayoutEditor &&
         !isEclipseAdsSight &&
         !isTempestAdsSight &&
@@ -13554,6 +15355,12 @@ export default function App() {
               <MainMenuV3 />
             </Suspense>
           </UiV3Provider>
+        ) : effectiveUiVersion === 'v4' && uiV3StateSnapshot ? (
+          <UiV3Provider state={uiV3StateSnapshot} hudSnapshot={null} onAction={handleUiV3Action}>
+            <Suspense fallback={null}>
+              <MainMenuV4 />
+            </Suspense>
+          </UiV3Provider>
         ) : (
         <div id="start-screen" className="overlay-screen">
           <div
@@ -13586,6 +15393,13 @@ export default function App() {
             <h1 className="game-logo">
               BODY<span>CAM</span> · {isOgMode ? 'OG' : 'VANGUARD'}
             </h1>
+            <div
+              data-testid="legacy-creator-credit"
+              dir="rtl"
+              className="text-center text-xs font-medium tracking-wide text-amber-300/90 -mt-1 mb-1"
+            >
+              سازنده: <bdi dir="ltr">{APP_CREATOR}</bdi>
+            </div>
             <div className="game-subtitle" dir="rtl">
               {isOgMode
                 ? 'نسخهٔ کلاسیک OG · برگرد به شروع — رابط قدیمی، نقشه‌های اولیه و نبرد خالص بدون اسکین و اسپین'
@@ -14018,6 +15832,23 @@ export default function App() {
               }
             >
               <SettingsModalV3 />
+            </Suspense>
+          </UiV3Provider>
+        ) : effectiveUiVersion === 'v4' && uiV3StateSnapshot ? (
+          <UiV3Provider state={uiV3StateSnapshot} hudSnapshot={null} onAction={handleUiV3Action}>
+            <Suspense
+              fallback={
+                <ModalLoadingSkeleton
+                  title="تنظیمات"
+                  testId="settings-modal-skeleton"
+                  onClose={() => {
+                    if (screenState === 'paused') engineApiRef.current?.resumeSession();
+                    else setShowSettingsModal(false);
+                  }}
+                />
+              }
+            >
+              <SettingsModalV4 />
             </Suspense>
           </UiV3Provider>
         ) : (
@@ -15718,6 +17549,7 @@ export default function App() {
           <RotatePromptV3 />
         </UiV3Provider>
       )}
+      {effectiveUiVersion === 'v4' && <RotatePromptV4 />}
     </>
   );
 }

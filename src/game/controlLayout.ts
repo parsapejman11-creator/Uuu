@@ -144,6 +144,7 @@ export const LEAN_HUD_BUTTONS_STORAGE_KEY = 'bodycam_show_lean_hud_buttons_v1';
 export const HUD_SHOW_FPS_STORAGE_KEY = 'bodycam_show_fps_hud_v1';
 export const HUD_CROSSHAIR_SIZE_STORAGE_KEY = 'bodycam_crosshair_size_v1';
 export const HUD_CROSSHAIR_STYLE_STORAGE_KEY = 'bodycam_crosshair_style_v1';
+export const HUD_CROSSHAIR_COLOR_STORAGE_KEY = 'bodycam_crosshair_color_v1';
 export const HUD_SHOW_PING_STORAGE_KEY = 'bodycam_show_ping_hud_v1';
 export const HUD_FOOTSTEP_VOLUME_STORAGE_KEY = 'bodycam_footstep_volume_v1';
 export const AIM_ASSIST_STRENGTH_STORAGE_KEY = 'bodycam_aim_assist_strength_v1';
@@ -158,6 +159,22 @@ export const AUTO_QUALITY_STORAGE_KEY = 'bodycam_auto_quality_v1';
 export const SHOW_PERF_PROFILER_STORAGE_KEY = 'bodycam_show_perf_profiler_v1';
 
 export type CrosshairStyle = 'cross' | 'dot';
+
+export type CrosshairColorId = 'white' | 'teal' | 'neon_green' | 'red' | 'yellow';
+
+export interface CrosshairColorOption {
+  readonly id: CrosshairColorId;
+  readonly labelFa: string;
+  readonly hex: string;
+}
+
+export const CROSSHAIR_COLOR_OPTIONS: readonly CrosshairColorOption[] = Object.freeze([
+  { id: 'white', labelFa: 'سفید', hex: '#f8fafc' },
+  { id: 'teal', labelFa: 'سبزآبی', hex: '#2dd4bf' },
+  { id: 'neon_green', labelFa: 'سبز نئونی', hex: '#39ff14' },
+  { id: 'red', labelFa: 'قرمز', hex: '#f87171' },
+  { id: 'yellow', labelFa: 'زرد', hex: '#facc15' },
+]);
 
 export function getDefaultControlLayout(preset: HudLayoutPreset = 'standard'): CustomControlsLayout {
   if (preset === 'lefthanded') {
@@ -347,6 +364,66 @@ export function saveCrosshairStyle(style: CrosshairStyle): void {
   } catch {
     // ignore
   }
+}
+
+export function normalizeCrosshairColor(raw: unknown): CrosshairColorId {
+  if (raw === 'teal' || raw === 'neon_green' || raw === 'red' || raw === 'yellow' || raw === 'white') {
+    return raw;
+  }
+  return 'white';
+}
+
+export function getCrosshairColorHex(colorId: CrosshairColorId): string {
+  return CROSSHAIR_COLOR_OPTIONS.find((o) => o.id === colorId)?.hex ?? '#f8fafc';
+}
+
+export function hasSavedCrosshairColor(storage?: Pick<Storage, 'getItem'> | null): boolean {
+  try {
+    const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : null);
+    if (!store) return false;
+    const raw = store.getItem(HUD_CROSSHAIR_COLOR_STORAGE_KEY);
+    return raw === 'white' || raw === 'teal' || raw === 'neon_green' || raw === 'red' || raw === 'yellow';
+  } catch {
+    return false;
+  }
+}
+
+export function loadCrosshairColor(storage?: Pick<Storage, 'getItem'> | null): CrosshairColorId {
+  try {
+    const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : null);
+    if (!store) return 'white';
+    return normalizeCrosshairColor(store.getItem(HUD_CROSSHAIR_COLOR_STORAGE_KEY));
+  } catch {
+    return 'white';
+  }
+}
+
+export function saveCrosshairColor(
+  colorId: CrosshairColorId,
+  storage?: Pick<Storage, 'setItem'> | null
+): void {
+  try {
+    const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : null);
+    if (store) {
+      store.setItem(HUD_CROSSHAIR_COLOR_STORAGE_KEY, normalizeCrosshairColor(colorId));
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export function resolveEffectiveCrosshairColor(params: {
+  selectedColor: CrosshairColorId;
+  hasExplicitCustomColor: boolean;
+  cosmeticColorHex?: string | null;
+}): string {
+  if (params.hasExplicitCustomColor) {
+    return getCrosshairColorHex(params.selectedColor);
+  }
+  if (params.cosmeticColorHex) {
+    return params.cosmeticColorHex;
+  }
+  return getCrosshairColorHex(params.selectedColor);
 }
 
 export function loadShowPingHud(): boolean {
@@ -705,6 +782,7 @@ export const ALL_SETTINGS_STORAGE_KEYS: string[] = [
   HUD_SHOW_FPS_STORAGE_KEY,
   HUD_CROSSHAIR_SIZE_STORAGE_KEY,
   HUD_CROSSHAIR_STYLE_STORAGE_KEY,
+  HUD_CROSSHAIR_COLOR_STORAGE_KEY,
   HUD_SHOW_PING_STORAGE_KEY,
   HUD_FOOTSTEP_VOLUME_STORAGE_KEY,
   AIM_ASSIST_STRENGTH_STORAGE_KEY,

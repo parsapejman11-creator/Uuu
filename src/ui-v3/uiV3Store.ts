@@ -14,8 +14,8 @@ import {
 } from '../game/controlLayout';
 import type { HudLayoutPreset, WeaponId } from '../game/rules';
 
-export type AppUiVersionId = 'legacy' | 'v2' | 'v3';
-export type ActiveAppUiVersionId = 'legacy' | 'v3';
+export type AppUiVersionId = 'legacy' | 'v2' | 'v3' | 'v4';
+export type ActiveAppUiVersionId = 'legacy' | 'v3' | 'v4';
 export type HudControlsStyle = 'glass' | 'classic';
 export type UiV3Stage = 'alpha' | 'beta';
 export type UiV3ScreenState = 'title' | 'playing' | 'paused' | 'gameover';
@@ -41,6 +41,18 @@ export const UI_V3_STAGE_NOTICE_FA =
     : 'رابط لیکوید گلس در مرحلهٔ Beta است و ممکن است چند جزئیات کوچک هنوز بهبود یابد.';
 
 export const UI_V3_PENDING_SWITCH_MSG_FA = 'تغییر رابط کاربری پس از خروج از مسابقه اعمال می‌شود.';
+
+export const UI_V3_PLAY_LOCKED_NOTICE_FA =
+  'این بخش در UI قدیمی بسته شده است. برای بازی کردن و دسترسی به بخش آنلاین، لطفاً به منوی جدید (UI 4) بروید.';
+export const UI_V3_SWITCH_TO_V4_BTN_FA = 'رفتن به منوی جدید (UI 4)';
+
+/**
+ * Pure guard: UI 3 (Liquid Glass) is kept in lightweight showcase mode only;
+ * gameplay entry (offline, training, and online) is locked and redirected to UI 4.
+ */
+export function isUiV3PlayActionBlocked(activeUi: AppUiVersionId): boolean {
+  return normalizeActiveUiVersion(activeUi) === 'v3';
+}
 
 export const UI_MODE_STORAGE_KEY = 'bodycam_ui_mode_v3';
 export const LEGACY_UI_VERSION_STORAGE_KEY = 'bodycam_ui_version_v1';
@@ -75,11 +87,12 @@ export const DEFAULT_UI_V3_PREFERENCES: Readonly<UiV3Preferences> = Object.freez
 });
 
 export function isValidAppUiVersion(value: unknown): value is ActiveAppUiVersionId {
-  return value === 'legacy' || value === 'v3';
+  return value === 'legacy' || value === 'v3' || value === 'v4';
 }
 
 export function normalizeActiveUiVersion(value: unknown): ActiveAppUiVersionId {
   if (value === 'v3') return 'v3';
+  if (value === 'v4') return 'v4';
   return 'legacy';
 }
 
@@ -333,8 +346,8 @@ export function detectBackdropFilterSupport(): boolean {
   try {
     if (typeof CSS === 'undefined' || typeof CSS.supports !== 'function') return false;
     return (
-      CSS.supports('backdrop-filter', 'blur(12px)') ||
-      CSS.supports('-webkit-backdrop-filter', 'blur(12px)')
+      CSS.supports('backdrop-filter', 'blur(4px)') ||
+      CSS.supports('-webkit-backdrop-filter', 'blur(4px)')
     );
   } catch {
     return false;

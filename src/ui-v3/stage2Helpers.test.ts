@@ -14,7 +14,15 @@ import {
   resolveStage2SurfaceBlurBudget,
   resolveTransparencyUiState,
 } from './stage2Helpers';
-import { resolveLiquidGlassCapabilities } from './uiV3Store';
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  UI_V3_PLAY_LOCKED_NOTICE_FA,
+  UI_V3_SWITCH_TO_V4_BTN_FA,
+  isUiV3PlayActionBlocked,
+  resolveLiquidGlassCapabilities,
+} from './uiV3Store';
+import { UI_V4_CHANGELOG } from '../ui-v4/version';
 import type { ConnectionDiagnosticsReport } from '../game/peerDiagnostics';
 
 test('UI v3 Stage 2 — Blur budget enforces 0 blur on all live-match overlays and <= 2 on paused modals', () => {
@@ -283,4 +291,50 @@ test('In-Match Settings — Selecting a skin mid-match saves for next match with
   assert.equal(atTitle.noticeFa, null);
   assert.equal(atTitle.effectiveMatchEquipped.ak47_skin, 'ak47_inferno_reaper');
 });
+
+test('UI v3 Lightweight Showcase — Gameplay & Online locked with UI 4 switch, <=4px blur cap, and v1.0.5 Patch Notes entry', () => {
+  // 1. Pure play-action guard blocks ONLY v3, never v4 or legacy
+  assert.equal(isUiV3PlayActionBlocked('v3'), true);
+  assert.equal(isUiV3PlayActionBlocked('v4'), false);
+  assert.equal(isUiV3PlayActionBlocked('legacy'), false);
+
+  // 2. Exact required Persian lock notice and quick-switch CTA label
+  assert.equal(
+    UI_V3_PLAY_LOCKED_NOTICE_FA,
+    'این بخش در UI قدیمی بسته شده است. برای بازی کردن و دسترسی به بخش آنلاین، لطفاً به منوی جدید (UI 4) بروید.'
+  );
+  assert.equal(UI_V3_SWITCH_TO_V4_BTN_FA, 'رفتن به منوی جدید (UI 4)');
+
+  // 3. MainMenuV3 locks all 3 play buttons & wires direct UI 4 switch
+  const mainMenuV3 = fs.readFileSync(path.resolve('src/ui-v3/MainMenuV3.tsx'), 'utf8');
+  assert.ok(mainMenuV3.includes('data-testid="uiv3-play-locked-banner"'));
+  assert.ok(mainMenuV3.includes('data-testid="uiv3-btn-switch-to-v4"'));
+  assert.ok(mainMenuV3.includes("dispatch({ type: 'SELECT_UI_MODE', mode: 'v4' })"));
+  assert.ok(!mainMenuV3.includes("dispatch({ type: 'START_OFFLINE' })"));
+  assert.ok(!mainMenuV3.includes("dispatch({ type: 'OPEN_ONLINE' })"));
+  assert.ok(!mainMenuV3.includes("dispatch({ type: 'OPEN_TRAINING' })"));
+
+  // 4. ui-v3.css strictly caps blur <= 4px, removes heavy radial mesh & infinite decorative animations
+  const css = fs.readFileSync(path.resolve('src/ui-v3/ui-v3.css'), 'utf8');
+  const blurMatches = [...css.matchAll(/backdrop-filter:\s*blur\((\d+(?:\.\d+)?)px\)/g)];
+  assert.ok(blurMatches.length >= 1, 'Expected lightweight backdrop-filter blur rule in ui-v3.css');
+  for (const m of blurMatches) {
+    assert.ok(parseFloat(m[1]) <= 4, `Expected UI 3 blur <= 4px, found blur(${m[1]}px)`);
+  }
+  assert.ok(!css.includes('saturate(145%)'), 'Heavy backdrop saturate filter should be removed');
+  assert.ok(!css.includes('@keyframes uiv3RotateHint'), 'Infinite rotate animation should be removed');
+  assert.ok(!css.includes('@keyframes uiv3PulseDot'), 'Infinite pulse animation should be removed');
+  assert.ok(css.includes('.uiv3-lock-banner'), 'Lock banner styles must exist');
+  assert.ok(css.includes('.uiv3-switch-v4-btn'), 'Switch-to-UI-4 CTA styles must exist');
+
+  // 5. Patch Notes (v1.0.5) includes exact UI 3 deprecation & lightweight update line
+  const expectedNote =
+    'غیرفعال شدن بخش بازی و آنلاین در منوی قدیمی لیکوئید گلس (UI 3) و کاهش افکت‌های سنگین آن برای رفع لگ؛ برای تجربه کامل بازی از منوی جدید (UI 4) استفاده کنید.';
+  const v105Entry = UI_V4_CHANGELOG.find((entry) => entry.appVersion === 'v1.0.5');
+  assert.ok(v105Entry, 'v1.0.5 changelog entry must exist');
+  assert.ok(v105Entry.itemsFa.includes(expectedNote), 'v1.0.5 itemsFa must include UI 3 update note');
+  const uiSection = v105Entry.sections?.find((s) => s.category === 'ui');
+  assert.ok(uiSection?.itemsFa.includes(expectedNote), 'v1.0.5 UI section must include UI 3 update note');
+});
+
 

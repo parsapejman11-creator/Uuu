@@ -5,6 +5,10 @@ export class SoundEngine {
   public enabled = true;
   public footstepVolume = 0.55;
   private noiseBuf: AudioBuffer | null = null;
+  private musicBoxTimerId: number | null = null;
+  private musicBoxStep = 0;
+  private musicBoxMasterGain: GainNode | null = null;
+  private musicBoxActive = false;
 
   public unlock(): void {
     if (!this.ctx) {
@@ -603,6 +607,99 @@ export class SoundEngine {
     });
   }
 
+  /** Soft powdery pop + snow burst when a Christmas snowman shatters. */
+  public playSnowmanPop(): void {
+    if (!this.enabled || !this.ctx || !this.noiseBuf) return;
+    const t = this.ctx.currentTime;
+    // Soft hollow pop transient
+    const osc = this.ctx.createOscillator();
+    const oscGain = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(480, t);
+    osc.frequency.exponentialRampToValueAtTime(115, t + 0.11);
+    oscGain.gain.setValueAtTime(0.22, t);
+    oscGain.gain.exponentialRampToValueAtTime(0.001, t + 0.13);
+    osc.connect(oscGain).connect(this.ctx.destination);
+    osc.start(t);
+    osc.stop(t + 0.14);
+
+    // Airy powdery snow puff (bandpass filtered noise)
+    const noise = this.ctx.createBufferSource();
+    noise.buffer = this.noiseBuf;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(1650, t);
+    filter.frequency.exponentialRampToValueAtTime(620, t + 0.22);
+    filter.Q.value = 0.85;
+    const noiseGain = this.ctx.createGain();
+    noiseGain.gain.setValueAtTime(0.24, t);
+    noiseGain.gain.exponentialRampToValueAtTime(0.001, t + 0.24);
+    noise.connect(filter).connect(noiseGain).connect(this.ctx.destination);
+    noise.start(t);
+    noise.stop(t + 0.25);
+  }
+
+  /** Subtle snow/pine rustle when bullets strike a snowman (non-lethal) or pine tree. */
+  public playSnowHit(isFoliage = false): void {
+    if (!this.enabled || !this.ctx || !this.noiseBuf) return;
+    const t = this.ctx.currentTime;
+    const noise = this.ctx.createBufferSource();
+    noise.buffer = this.noiseBuf;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(isFoliage ? 2400 : 1250, t);
+    filter.frequency.exponentialRampToValueAtTime(isFoliage ? 950 : 480, t + 0.1);
+    filter.Q.value = isFoliage ? 1.1 : 0.9;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(isFoliage ? 0.12 : 0.15, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.11);
+    noise.connect(filter).connect(g).connect(this.ctx.destination);
+    noise.start(t);
+    noise.stop(t + 0.12);
+  }
+
+  /** Short, crisp, bright tactical Christmas sleigh-bell chime on headshots (Christmas theme only). */
+  public playChristmasHeadshotBell(): void {
+    if (!this.enabled || !this.ctx) return;
+    const t = this.ctx.currentTime;
+    // Two rapid bright metallic sleigh-bell partials (E7 -> B7 shimmer, ~220ms total)
+    const chimes: Array<{ startOffset: number; freqs: number[]; gain: number; decay: number }> = [
+      { startOffset: 0, freqs: [2637, 3951, 5274], gain: 0.085, decay: 0.14 },
+      { startOffset: 0.048, freqs: [3136, 4699, 6272], gain: 0.07, decay: 0.17 },
+    ];
+    for (let c = 0; c < chimes.length; c++) {
+      const ch = chimes[c];
+      const onset = t + ch.startOffset;
+      for (let i = 0; i < ch.freqs.length; i++) {
+        const osc = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        osc.type = i === 0 ? 'sine' : 'triangle';
+        osc.frequency.setValueAtTime(ch.freqs[i], onset);
+        const partialGain = ch.gain / (i === 0 ? 1 : i === 1 ? 1.8 : 2.9);
+        g.gain.setValueAtTime(0.0008, onset);
+        g.gain.linearRampToValueAtTime(partialGain, onset + 0.004);
+        g.gain.exponentialRampToValueAtTime(0.0008, onset + ch.decay);
+        osc.connect(g).connect(this.ctx.destination);
+        osc.start(onset);
+        osc.stop(onset + ch.decay + 0.015);
+      }
+    }
+    // Delicate high-frequency sleigh-bell jingle shimmer (noise transient)
+    if (this.noiseBuf) {
+      const noise = this.ctx.createBufferSource();
+      noise.buffer = this.noiseBuf;
+      const hp = this.ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.setValueAtTime(5600, t);
+      const ng = this.ctx.createGain();
+      ng.gain.setValueAtTime(0.055, t);
+      ng.gain.exponentialRampToValueAtTime(0.0008, t + 0.085);
+      noise.connect(hp).connect(ng).connect(this.ctx.destination);
+      noise.start(t);
+      noise.stop(t + 0.095);
+    }
+  }
+
   /**
    * Update Web Audio API 3D AudioListener position and forward/up orientation once per frame.
    */
@@ -815,6 +912,63 @@ export class SoundEngine {
       osc.connect(g).connect(this.ctx.destination);
       osc.start(start);
       osc.stop(start + 0.36);
+    });
+  }
+
+  /**
+   * Festive icy-gold Legendary Christmas jingle-bell celebration fanfare (Web Audio API).
+   * Combines shimmering metallic sleigh-bell overtones with a bright ascending winter chord.
+   */
+  public playChristmasLegendaryJingle(): void {
+    if (!this.enabled || !this.ctx) return;
+    const t = this.ctx.currentTime;
+
+    // 1. Ascending crystalline winter chime arpeggio (C5 - E5 - G5 - B5 - C6 - E6 - G6)
+    const chimeNotes = [523.25, 659.25, 783.99, 987.77, 1046.5, 1318.51, 1567.98];
+    chimeNotes.forEach((freq, idx) => {
+      if (!this.ctx) return;
+      const osc = this.ctx.createOscillator();
+      const overtone = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      const og = this.ctx.createGain();
+      const start = t + idx * 0.06;
+
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, start);
+      overtone.type = 'sine';
+      overtone.frequency.setValueAtTime(freq * 2.0, start);
+
+      g.gain.setValueAtTime(0.15, start);
+      g.gain.exponentialRampToValueAtTime(0.001, start + 0.56);
+      og.gain.setValueAtTime(0.06, start);
+      og.gain.exponentialRampToValueAtTime(0.001, start + 0.34);
+
+      osc.connect(g).connect(this.ctx.destination);
+      overtone.connect(og).connect(this.ctx.destination);
+      osc.start(start);
+      osc.stop(start + 0.6);
+      overtone.start(start);
+      overtone.stop(start + 0.38);
+    });
+
+    // 2. Three crisp metallic golden jingle-bell bursts (high inharmonic bell partials)
+    const bellHits = [0.02, 0.24, 0.46];
+    const bellPartials = [2637.0, 3520.0, 4698.6, 5587.7];
+    bellHits.forEach((offset, hitIdx) => {
+      bellPartials.forEach((freq, pIdx) => {
+        if (!this.ctx) return;
+        const osc = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        const start = t + offset + pIdx * 0.006;
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq * (hitIdx === 2 ? 1.06 : 1.0), start);
+        const peak = (hitIdx === 2 ? 0.065 : 0.048) / (1 + pIdx * 0.45);
+        g.gain.setValueAtTime(peak, start);
+        g.gain.exponentialRampToValueAtTime(0.0008, start + (hitIdx === 2 ? 0.44 : 0.22));
+        osc.connect(g).connect(this.ctx.destination);
+        osc.start(start);
+        osc.stop(start + (hitIdx === 2 ? 0.48 : 0.25));
+      });
     });
   }
 
@@ -1535,6 +1689,553 @@ export class SoundEngine {
       osc.frequency.setValueAtTime(freq, start);
       g.gain.setValueAtTime(0.11, start);
       g.gain.exponentialRampToValueAtTime(0.001, start + 0.34);
+      osc.connect(g).connect(this.ctx.destination);
+      osc.start(start);
+      osc.stop(start + 0.36);
+    });
+  }
+
+  /**
+   * Crisp supersonic sniper crack layered with shimmering crystalline ice resonance for "AWM: Frostbite Sovereign".
+   */
+  public playFrostbiteShot(): void {
+    if (!this.enabled || !this.ctx || !this.noiseBuf) return;
+    const t = this.ctx.currentTime;
+
+    // 1. Punchy sub-bass sniper crack
+    const sub = this.ctx.createOscillator();
+    const subG = this.ctx.createGain();
+    sub.type = 'sawtooth';
+    sub.frequency.setValueAtTime(175, t);
+    sub.frequency.exponentialRampToValueAtTime(24, t + 0.27);
+    subG.gain.setValueAtTime(0.54, t);
+    subG.gain.exponentialRampToValueAtTime(0.001, t + 0.3);
+    sub.connect(subG).connect(this.ctx.destination);
+    sub.start(t);
+    sub.stop(t + 0.31);
+
+    // 2. Crisp winter frost hiss tail
+    const n = this.ctx.createBufferSource();
+    n.buffer = this.noiseBuf;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.Q.setValueAtTime(1.1, t);
+    bp.frequency.setValueAtTime(3400, t);
+    bp.frequency.exponentialRampToValueAtTime(420, t + 0.28);
+    const ng = this.ctx.createGain();
+    ng.gain.setValueAtTime(0.52, t);
+    ng.gain.exponentialRampToValueAtTime(0.001, t + 0.32);
+    n.connect(bp).connect(ng).connect(this.ctx.destination);
+    n.start(t);
+    n.stop(t + 0.34);
+
+    // 3. Crystalline ice transient shimmer + chilled bolt cycle
+    const iceRing = this.ctx.createOscillator();
+    const iceG = this.ctx.createGain();
+    iceRing.type = 'sine';
+    iceRing.frequency.setValueAtTime(2480, t);
+    iceRing.frequency.exponentialRampToValueAtTime(1320, t + 0.14);
+    iceG.gain.setValueAtTime(0.11, t);
+    iceG.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
+    iceRing.connect(iceG).connect(this.ctx.destination);
+    iceRing.start(t);
+    iceRing.stop(t + 0.18);
+
+    [0.37, 0.53].forEach((delay, idx) => {
+      if (!this.ctx) return;
+      const bOsc = this.ctx.createOscillator();
+      const bGain = this.ctx.createGain();
+      bOsc.type = 'triangle';
+      bOsc.frequency.setValueAtTime(idx === 0 ? 740 : 560, t + delay);
+      bOsc.frequency.exponentialRampToValueAtTime(240, t + delay + 0.045);
+      bGain.gain.setValueAtTime(0.15, t + delay);
+      bGain.gain.exponentialRampToValueAtTime(0.001, t + delay + 0.05);
+      bOsc.connect(bGain).connect(this.ctx.destination);
+      bOsc.start(t + delay);
+      bOsc.stop(t + delay + 0.055);
+    });
+  }
+
+  /**
+   * Festive Christmas jingle-bell triple chime + sparkling golden shimmer for Legendary "AK-47: Candy Cane Sovereign" kills.
+   */
+  public playCandyCaneKill(headshot = false): void {
+    if (!this.enabled || !this.ctx) return;
+    const t = this.ctx.currentTime;
+
+    // 1. Crisp festive sleigh-bell triad (E6 -> G#6 -> B6 -> E7) with metallic harmonic overtone
+    const bellNotes = headshot ? [1318.5, 1661.2, 1975.5, 2637.0] : [1318.5, 1661.2, 1975.5];
+    bellNotes.forEach((freq, idx) => {
+      if (!this.ctx) return;
+      const start = t + idx * 0.048;
+      const fundamental = this.ctx.createOscillator();
+      const overtone = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      const og = this.ctx.createGain();
+
+      fundamental.type = 'sine';
+      fundamental.frequency.setValueAtTime(freq, start);
+      overtone.type = 'triangle';
+      overtone.frequency.setValueAtTime(freq * 2.01, start);
+
+      g.gain.setValueAtTime(headshot ? 0.14 : 0.11, start);
+      g.gain.exponentialRampToValueAtTime(0.0008, start + 0.32);
+      og.gain.setValueAtTime(headshot ? 0.045 : 0.032, start);
+      og.gain.exponentialRampToValueAtTime(0.0005, start + 0.18);
+
+      fundamental.connect(g).connect(this.ctx.destination);
+      overtone.connect(og).connect(this.ctx.destination);
+      fundamental.start(start);
+      overtone.start(start);
+      fundamental.stop(start + 0.34);
+      overtone.stop(start + 0.2);
+    });
+
+    // 2. Golden shimmer sparkle dust tail (distinct from icy shatter crackle)
+    if (this.noiseBuf) {
+      const n = this.ctx.createBufferSource();
+      n.buffer = this.noiseBuf;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.Q.setValueAtTime(2.6, t);
+      bp.frequency.setValueAtTime(4200, t);
+      bp.frequency.exponentialRampToValueAtTime(7600, t + 0.24);
+      const ng = this.ctx.createGain();
+      ng.gain.setValueAtTime(headshot ? 0.16 : 0.12, t);
+      ng.gain.exponentialRampToValueAtTime(0.0008, t + 0.26);
+      n.connect(bp).connect(ng).connect(this.ctx.destination);
+      n.start(t);
+      n.stop(t + 0.28);
+    }
+  }
+
+  /**
+   * Signature synthesized kill sound for Legendary "AWM: Frostbite Sovereign":
+   * Immediate 0.2s crystalline freeze lock followed by heavy sniper sub-bass punch + sharp ice shatter.
+   */
+  public playFrostbiteShatterKill(headshot = false): void {
+    if (!this.enabled || !this.ctx) return;
+    const t = this.ctx.currentTime;
+    const shatterAt = t + 0.19;
+
+    // 1. Immediate crystalline freeze snap (t = 0)
+    const lockOsc = this.ctx.createOscillator();
+    const lockG = this.ctx.createGain();
+    lockOsc.type = 'sine';
+    lockOsc.frequency.setValueAtTime(1420, t);
+    lockOsc.frequency.exponentialRampToValueAtTime(2240, t + 0.16);
+    lockG.gain.setValueAtTime(0.11, t);
+    lockG.gain.exponentialRampToValueAtTime(0.001, t + 0.18);
+    lockOsc.connect(lockG).connect(this.ctx.destination);
+    lockOsc.start(t);
+    lockOsc.stop(t + 0.19);
+
+    // 2. Heavy deep sniper sub-bass impact punch at shatter (t = +0.19s)
+    const sub = this.ctx.createOscillator();
+    const subG = this.ctx.createGain();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(headshot ? 128 : 112, shatterAt);
+    sub.frequency.exponentialRampToValueAtTime(26, shatterAt + 0.34);
+    subG.gain.setValueAtTime(headshot ? 0.56 : 0.44, shatterAt);
+    subG.gain.exponentialRampToValueAtTime(0.001, shatterAt + 0.36);
+    sub.connect(subG).connect(this.ctx.destination);
+    sub.start(shatterAt);
+    sub.stop(shatterAt + 0.38);
+
+    // 3. Sharp high-frequency glass/ice shatter crackle burst
+    if (this.noiseBuf) {
+      const n = this.ctx.createBufferSource();
+      n.buffer = this.noiseBuf;
+      const hp = this.ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.setValueAtTime(3400, shatterAt);
+      const ng = this.ctx.createGain();
+      ng.gain.setValueAtTime(headshot ? 0.32 : 0.24, shatterAt);
+      ng.gain.exponentialRampToValueAtTime(0.001, shatterAt + (headshot ? 0.32 : 0.25));
+      n.connect(hp).connect(ng).connect(this.ctx.destination);
+      n.start(shatterAt);
+      n.stop(shatterAt + 0.34);
+    }
+
+    // 4. Crisp fracturing crystal shards (inharmonic glassy partials)
+    const shardFreqs = headshot ? [2093, 2794, 3520, 4435, 5587] : [1760, 2349, 3136, 4186];
+    shardFreqs.forEach((freq, idx) => {
+      if (!this.ctx) return;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = idx % 2 === 0 ? 'triangle' : 'sine';
+      const start = shatterAt + idx * 0.022;
+      osc.frequency.setValueAtTime(freq, start);
+      osc.frequency.exponentialRampToValueAtTime(freq * 0.86, start + 0.14);
+      g.gain.setValueAtTime((headshot ? 0.13 : 0.1) / (1 + idx * 0.18), start);
+      g.gain.exponentialRampToValueAtTime(0.0008, start + (headshot ? 0.3 : 0.22));
+      osc.connect(g).connect(this.ctx.destination);
+      osc.start(start);
+      osc.stop(start + 0.32);
+    });
+  }
+
+  /** Soft holographic chime when opening/closing the Frostbite Open Chip scope. */
+  public playFrostbiteScopeToggle(zoomedIn = true): void {
+    if (!this.enabled || !this.ctx) return;
+    const t = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(zoomedIn ? 1180 : 1620, t);
+    osc.frequency.exponentialRampToValueAtTime(zoomedIn ? 1960 : 920, t + 0.09);
+    g.gain.setValueAtTime(0.11, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.11);
+    osc.connect(g).connect(this.ctx.destination);
+    osc.start(t);
+    osc.stop(t + 0.12);
+  }
+
+  /**
+   * Gentle, soft Web Audio API Christmas Music Box melody for the Main Menu.
+   * Uses pure sine fundamental + tiny harmonic bell overtone at low ambient volume.
+   * Zero external audio files, zero memory bloat, stops cleanly on match start or mute.
+   */
+  public startChristmasMusicBox(): void {
+    if (!this.enabled) {
+      this.stopChristmasMusicBox();
+      return;
+    }
+    this.unlock();
+    if (!this.ctx) return;
+
+    const ctx = this.ctx;
+    if (!this.musicBoxMasterGain) {
+      this.musicBoxMasterGain = ctx.createGain();
+      this.musicBoxMasterGain.connect(ctx.destination);
+    }
+    const now = ctx.currentTime;
+    this.musicBoxMasterGain.gain.cancelScheduledValues(now);
+    this.musicBoxMasterGain.gain.setValueAtTime(Math.max(0.0001, this.musicBoxMasterGain.gain.value), now);
+    this.musicBoxMasterGain.gain.linearRampToValueAtTime(0.055, now + 0.28);
+
+    if (this.musicBoxActive && this.musicBoxTimerId !== null) return;
+
+    this.musicBoxActive = true;
+
+    // 16-step gentle celesta/music-box holiday lullaby (frequencies in Hz, 0 = soft breath rest)
+    const melodyHz: readonly number[] = [
+      783.99,  // G5
+      659.25,  // E5
+      698.46,  // F5
+      783.99,  // G5
+      1046.5,  // C6
+      987.77,  // B5
+      880.0,   // A5
+      783.99,  // G5
+      880.0,   // A5
+      783.99,  // G5
+      698.46,  // F5
+      659.25,  // E5
+      587.33,  // D5
+      698.46,  // F5
+      659.25,  // E5
+      523.25,  // C5
+    ];
+    const bassHz: readonly (number | 0)[] = [
+      261.63, 0, 0, 0,
+      329.63, 0, 0, 0,
+      349.23, 0, 0, 0,
+      293.66, 0, 261.63, 0,
+    ];
+
+    const playStep = () => {
+      if (!this.musicBoxActive || !this.enabled || !this.ctx || !this.musicBoxMasterGain) return;
+      if (this.ctx.state !== 'running') return;
+      const idx = this.musicBoxStep % melodyHz.length;
+      this.musicBoxStep = (this.musicBoxStep + 1) % melodyHz.length;
+      const t = this.ctx.currentTime;
+      const freq = melodyHz[idx];
+      if (freq > 0) {
+        // Pure sine music-box tine
+        const osc = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, t);
+        g.gain.setValueAtTime(0.0001, t);
+        g.gain.linearRampToValueAtTime(0.75, t + 0.01);
+        g.gain.exponentialRampToValueAtTime(0.0008, t + 0.85);
+        osc.connect(g).connect(this.musicBoxMasterGain);
+        osc.onended = () => {
+          osc.disconnect();
+          g.disconnect();
+        };
+        osc.start(t);
+        osc.stop(t + 0.88);
+
+        // Delicate sparkling 2nd-harmonic bell shimmer
+        const over = this.ctx.createOscillator();
+        const og = this.ctx.createGain();
+        over.type = 'sine';
+        over.frequency.setValueAtTime(freq * 2, t);
+        og.gain.setValueAtTime(0.0001, t);
+        og.gain.linearRampToValueAtTime(0.14, t + 0.006);
+        og.gain.exponentialRampToValueAtTime(0.0006, t + 0.36);
+        over.connect(og).connect(this.musicBoxMasterGain);
+        over.onended = () => {
+          over.disconnect();
+          og.disconnect();
+        };
+        over.start(t);
+        over.stop(t + 0.39);
+      }
+
+      const bFreq = bassHz[idx];
+      if (bFreq > 0) {
+        const bOsc = this.ctx.createOscillator();
+        const bg = this.ctx.createGain();
+        bOsc.type = 'sine';
+        bOsc.frequency.setValueAtTime(bFreq, t);
+        bg.gain.setValueAtTime(0.0001, t);
+        bg.gain.linearRampToValueAtTime(0.32, t + 0.02);
+        bg.gain.exponentialRampToValueAtTime(0.0008, t + 1.15);
+        bOsc.connect(bg).connect(this.musicBoxMasterGain);
+        bOsc.onended = () => {
+          bOsc.disconnect();
+          bg.disconnect();
+        };
+        bOsc.start(t);
+        bOsc.stop(t + 1.18);
+      }
+    };
+
+    playStep();
+    this.musicBoxTimerId = window.setInterval(playStep, 480);
+  }
+
+  public stopChristmasMusicBox(): void {
+    this.musicBoxActive = false;
+    if (this.musicBoxTimerId !== null) {
+      window.clearInterval(this.musicBoxTimerId);
+      this.musicBoxTimerId = null;
+    }
+    if (this.ctx && this.musicBoxMasterGain) {
+      const now = this.ctx.currentTime;
+      this.musicBoxMasterGain.gain.cancelScheduledValues(now);
+      this.musicBoxMasterGain.gain.setValueAtTime(Math.max(0.0001, this.musicBoxMasterGain.gain.value), now);
+      this.musicBoxMasterGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.08);
+    }
+  }
+
+  public isChristmasMusicBoxPlaying(): boolean {
+    return this.musicBoxActive && this.musicBoxTimerId !== null && this.enabled;
+  }
+
+  /**
+   * Cute, bright, crystalline anime-style chime synthesized via Web Audio API
+   * for the Epic "M249: Sakura Crimson" skin (menu select, equip/switch, and reload).
+   */
+  public playSakuraAnimeChime(context: 'select' | 'equip' | 'reload' = 'select'): void {
+    if (!this.enabled) return;
+    this.unlock();
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+
+    // Bright anime sparkle pentatonic motifs (high, joyful, crystalline notes)
+    const notes =
+      context === 'reload'
+        ? [1174.66, 1567.98, 2093.0] // D6 -> G6 -> C7 ("ki-ra-rin!")
+        : context === 'equip'
+          ? [1046.5, 1318.5, 1567.98, 2093.0] // C6 -> E6 -> G6 -> C7 ("pi-ri-ri-rin!")
+          : [1318.5, 1661.22, 1975.53, 2637.02]; // E6 -> G#6 -> B6 -> E7 ("kyun-kira!")
+
+    const spacing = context === 'reload' ? 0.062 : 0.052;
+    notes.forEach((freq, idx) => {
+      if (!this.ctx) return;
+      const start = t + idx * spacing;
+      const isLast = idx === notes.length - 1;
+
+      // Primary pure crystalline tone with tiny cute upward pitch-flick on the final note
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, start);
+      if (isLast) {
+        osc.frequency.exponentialRampToValueAtTime(freq * 1.035, start + 0.09);
+      }
+
+      const peak = context === 'reload' ? 0.11 : 0.13;
+      const decay = isLast ? 0.34 : 0.19;
+      gain.gain.setValueAtTime(0.0001, start);
+      gain.gain.linearRampToValueAtTime(peak, start + 0.007);
+      gain.gain.exponentialRampToValueAtTime(0.0008, start + decay);
+
+      osc.connect(gain).connect(this.ctx.destination);
+      osc.start(start);
+      osc.stop(start + decay + 0.02);
+
+      // Airy triangle sparkle overtone
+      const chime = this.ctx.createOscillator();
+      const cg = this.ctx.createGain();
+      chime.type = 'triangle';
+      chime.frequency.setValueAtTime(freq * 2, start);
+      cg.gain.setValueAtTime(0.0001, start);
+      cg.gain.linearRampToValueAtTime(peak * 0.28, start + 0.005);
+      cg.gain.exponentialRampToValueAtTime(0.0005, start + (isLast ? 0.22 : 0.12));
+      chime.connect(cg).connect(this.ctx.destination);
+      chime.start(start);
+      chime.stop(start + (isLast ? 0.24 : 0.14));
+    });
+  }
+
+  /**
+   * Crystalline frost draw + gentle golden holiday bell chime when equipping
+   * Legendary "Katana: Frostbite Sovereign" (100% Web Audio API).
+   */
+  public playFrostbiteKatanaEquip(): void {
+    if (!this.enabled) return;
+    this.unlock();
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+
+    // 1. Crisp icy blade draw shimmer (rising crystalline sweep)
+    const sweep = this.ctx.createOscillator();
+    const sg = this.ctx.createGain();
+    sweep.type = 'triangle';
+    sweep.frequency.setValueAtTime(1120, t);
+    sweep.frequency.exponentialRampToValueAtTime(2860, t + 0.14);
+    sg.gain.setValueAtTime(0.001, t);
+    sg.gain.linearRampToValueAtTime(0.11, t + 0.025);
+    sg.gain.exponentialRampToValueAtTime(0.0008, t + 0.21);
+    sweep.connect(sg).connect(this.ctx.destination);
+    sweep.start(t);
+    sweep.stop(t + 0.23);
+
+    // 2. Delicate bright golden sleigh-bell double chime
+    const bellNotes = [2349.3, 3136.0, 4186.0];
+    bellNotes.forEach((freq, idx) => {
+      if (!this.ctx) return;
+      const start = t + 0.055 + idx * 0.032;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, start);
+      g.gain.setValueAtTime(0.0008, start);
+      g.gain.linearRampToValueAtTime(0.085 / (1 + idx * 0.3), start + 0.005);
+      g.gain.exponentialRampToValueAtTime(0.0006, start + 0.24);
+      osc.connect(g).connect(this.ctx.destination);
+      osc.start(start);
+      osc.stop(start + 0.26);
+    });
+  }
+
+  /**
+   * Crisp crystalline ice-slice whoosh + subtle festive bell overtone on
+   * Legendary "Katana: Frostbite Sovereign" swing / hit (100% Web Audio API).
+   */
+  public playFrostbiteKatanaSlash(isHit = false): void {
+    if (!this.enabled) return;
+    this.unlock();
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+
+    // 1. High crystalline frost-air slice (bandpass noise sweep)
+    if (this.noiseBuf) {
+      const n = this.ctx.createBufferSource();
+      n.buffer = this.noiseBuf;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.Q.setValueAtTime(2.6, t);
+      bp.frequency.setValueAtTime(3400, t);
+      bp.frequency.exponentialRampToValueAtTime(760, t + 0.21);
+      const ng = this.ctx.createGain();
+      ng.gain.setValueAtTime(0.015, t);
+      ng.gain.linearRampToValueAtTime(isHit ? 0.29 : 0.24, t + 0.045);
+      ng.gain.exponentialRampToValueAtTime(0.001, t + 0.23);
+      n.connect(bp).connect(ng).connect(this.ctx.destination);
+      n.start(t);
+      n.stop(t + 0.25);
+    }
+
+    // 2. Sharp icy-crystal edge harmonic ring
+    [1975.5, 2960.0].forEach((freq, idx) => {
+      if (!this.ctx) return;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = idx === 0 ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(freq, t);
+      osc.frequency.exponentialRampToValueAtTime(freq * 1.15, t + 0.12);
+      g.gain.setValueAtTime(idx === 0 ? 0.11 : 0.075, t);
+      g.gain.exponentialRampToValueAtTime(0.0008, t + 0.19);
+      osc.connect(g).connect(this.ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.21);
+    });
+
+    // 3. Subtle golden bell jingle accent trailing the swing (brighter on hit)
+    const bellStart = t + 0.045;
+    const bellFreqs = isHit ? [3520, 4698.6, 5587.7] : [3136, 4698.6];
+    bellFreqs.forEach((freq, idx) => {
+      if (!this.ctx) return;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, bellStart + idx * 0.012);
+      g.gain.setValueAtTime((isHit ? 0.07 : 0.045) / (1 + idx * 0.35), bellStart + idx * 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0006, bellStart + 0.22);
+      osc.connect(g).connect(this.ctx.destination);
+      osc.start(bellStart + idx * 0.012);
+      osc.stop(bellStart + 0.24);
+    });
+  }
+
+  /**
+   * Signature Frost Shatter melee kill sound for Legendary "Katana: Frostbite Sovereign":
+   * Immediate crisp ice freeze crack followed by glassy crystal shatter + bright festive bell shimmer.
+   */
+  public playFrostbiteKatanaKill(headshot = false): void {
+    if (!this.enabled) return;
+    this.unlock();
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    const shatterAt = t + 0.14;
+
+    // 1. Crisp freeze lock tone (t = 0)
+    const lock = this.ctx.createOscillator();
+    const lg = this.ctx.createGain();
+    lock.type = 'sine';
+    lock.frequency.setValueAtTime(1568, t);
+    lock.frequency.exponentialRampToValueAtTime(2637, t + 0.13);
+    lg.gain.setValueAtTime(0.11, t);
+    lg.gain.exponentialRampToValueAtTime(0.0008, t + 0.145);
+    lock.connect(lg).connect(this.ctx.destination);
+    lock.start(t);
+    lock.stop(t + 0.155);
+
+    // 2. Crisp glass/ice crystal shatter crackle (t = +0.14s)
+    if (this.noiseBuf) {
+      const n = this.ctx.createBufferSource();
+      n.buffer = this.noiseBuf;
+      const hp = this.ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.setValueAtTime(3600, shatterAt);
+      const ng = this.ctx.createGain();
+      ng.gain.setValueAtTime(headshot ? 0.28 : 0.22, shatterAt);
+      ng.gain.exponentialRampToValueAtTime(0.0008, shatterAt + 0.26);
+      n.connect(hp).connect(ng).connect(this.ctx.destination);
+      n.start(shatterAt);
+      n.stop(shatterAt + 0.28);
+    }
+
+    // 3. Fracturing crystalline ice chimes + golden Christmas bell resonance
+    const shatterFreqs = headshot
+      ? [2093.0, 2637.0, 3136.0, 4186.0, 5274.0]
+      : [1760.0, 2349.3, 3136.0, 4186.0];
+    shatterFreqs.forEach((freq, idx) => {
+      if (!this.ctx) return;
+      const start = shatterAt + idx * 0.024;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = idx % 2 === 0 ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(freq, start);
+      osc.frequency.exponentialRampToValueAtTime(freq * 0.94, start + 0.18);
+      g.gain.setValueAtTime((headshot ? 0.12 : 0.095) / (1 + idx * 0.18), start);
+      g.gain.exponentialRampToValueAtTime(0.0006, start + (headshot ? 0.34 : 0.26));
       osc.connect(g).connect(this.ctx.destination);
       osc.start(start);
       osc.stop(start + 0.36);

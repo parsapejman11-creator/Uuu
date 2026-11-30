@@ -704,7 +704,7 @@ export function stepFirstPersonWeaponKinematics(
     adsSmoothMult: number;
   }
 ): FirstPersonWeaponKinematicsOutput {
-  const dt = Math.max(0.0001, Math.min(0.1, Number.isFinite(params.dt) ? params.dt : 0.016));
+  const dt = Math.max(0.0001, Math.min(0.05, Number.isFinite(params.dt) ? params.dt : 0.016));
   const motionFactor = Math.max(0, Math.min(2, params.weaponMotionFactor));
 
   // Auto-pull weapon smoothly out of ADS when reloading so reload tilts never clip near plane

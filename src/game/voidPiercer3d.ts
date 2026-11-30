@@ -561,8 +561,9 @@ export function buildVoidPiercerSniper(options: {
   };
 
   const updateAnimation = (dt: number, elapsedSec: number, animateEnergy: boolean) => {
+    const safeDt = Math.min(0.05, Math.max(0, dt));
     if (shotPulse > 0) {
-      shotPulse = Math.max(0, shotPulse - dt * 2.2);
+      shotPulse = Math.max(0, shotPulse - safeDt * 2.2);
       // Smooth sci-fi bolt lift & pull cycle right after firing
       const cycle = Math.sin(shotPulse * Math.PI);
       boltGroup.position.z = 0.05 + cycle * 0.068;
@@ -581,7 +582,7 @@ export function buildVoidPiercerSniper(options: {
     }
 
     // Smooth energy current flowing toward barrel
-    textures.emissiveConduitMap.offset.x = (textures.emissiveConduitMap.offset.x - dt * 0.22 + 1) % 1;
+    textures.emissiveConduitMap.offset.x = (textures.emissiveConduitMap.offset.x - safeDt * 0.22 + 1) % 1;
     textures.emissiveConduitMap.offset.y = Math.sin(elapsedSec * 0.9) * 0.03;
 
     const breathe = 0.5 + 0.5 * Math.sin(elapsedSec * 2.6);
@@ -976,6 +977,7 @@ export class VoidPiercerVfxPool {
   }
 
   public update(dt: number): void {
+    const safeDt = Math.min(0.05, Math.max(0, dt));
     let anyActive = false;
     let matrixDirty = false;
 
@@ -983,7 +985,7 @@ export class VoidPiercerVfxPool {
       for (let i = 0; i < this.slots.length; i++) {
         const s = this.slots[i];
         if (!s.active) continue;
-        s.life -= dt;
+        s.life -= safeDt;
         if (s.life <= 0) {
           s.active = false;
           _vpDummy.scale.set(0, 0, 0);
@@ -999,15 +1001,15 @@ export class VoidPiercerVfxPool {
 
         if (s.mode === 'gravity') {
           // Brief gravitational swirl inward (0..0.28), then outward pulse release
-          s.orbitAngle += s.orbitSpeed * dt;
+          s.orbitAngle += s.orbitSpeed * safeDt;
           const radialFactor = prog < 0.28 ? 1 - prog * 1.4 : 0.6 + (prog - 0.28) * 3.1;
           const rad = Math.max(0.12, s.orbitRadius * radialFactor);
           s.pos.x = s.center.x + Math.cos(s.orbitAngle) * rad;
           s.pos.z = s.center.z + Math.sin(s.orbitAngle) * rad;
-          s.pos.y += s.vel.y * dt * 0.45;
+          s.pos.y += s.vel.y * safeDt * 0.45;
         } else {
-          s.pos.addScaledVector(s.vel, dt);
-          s.vel.multiplyScalar(Math.max(0, 1 - dt * 3.0));
+          s.pos.addScaledVector(s.vel, safeDt);
+          s.vel.multiplyScalar(Math.max(0, 1 - safeDt * 3.0));
         }
 
         const sc = s.baseScale * Math.sin(Math.min(1, norm) * Math.PI * 0.9);

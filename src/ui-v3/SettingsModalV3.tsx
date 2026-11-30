@@ -1419,11 +1419,25 @@ export const SettingsModalV3: React.FC = React.memo(() => {
       footer={
         isPaused ? (
           <div className="uiv3-pause-slim-footer" data-testid="uiv3-pause-quick-footer">
-            <GlassButton variant="subtle" size="sm" onClick={() => dispatch({ type: 'OPEN_ONLINE' })}>
-              لابی آنلاین
+            <GlassButton
+              variant="subtle"
+              size="sm"
+              disabled
+              aria-disabled="true"
+              className="is-locked"
+              title="این بخش در UI قدیمی بسته شده است. لطفاً به منوی جدید (UI 4) بروید."
+            >
+              لابی آنلاین (قفل)
             </GlassButton>
-            <GlassButton variant="subtle" size="sm" onClick={() => dispatch({ type: 'OPEN_TRAINING' })}>
-              تمرین
+            <GlassButton
+              variant="subtle"
+              size="sm"
+              disabled
+              aria-disabled="true"
+              className="is-locked"
+              title="این بخش در UI قدیمی بسته شده است. لطفاً به منوی جدید (UI 4) بروید."
+            >
+              تمرین (قفل)
             </GlassButton>
             <GlassButton
               id="btn-restart-settings"

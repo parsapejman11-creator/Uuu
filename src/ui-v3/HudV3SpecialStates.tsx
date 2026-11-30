@@ -143,7 +143,6 @@ export const RoundCountdownV3: React.FC<RoundCountdownV3Props> = React.memo(
         >
           {view.digitFa}
         </div>
-        <div className="round-countdown-label uiv3-hud-countdown-label">{view.labelFa}</div>
       </div>
     );
   }

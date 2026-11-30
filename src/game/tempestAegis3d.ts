@@ -837,15 +837,16 @@ export function buildTempestAegisM249(options: {
   };
 
   const updateAnimation = (dt: number, elapsedSec: number, animateEnergy: boolean) => {
+    const safeDt = Math.min(0.05, Math.max(0, dt));
     // Cool down heat vents smoothly after sustained fire
     if (heat01 > 0) {
-      heat01 = Math.max(0, heat01 - dt * 0.28);
+      heat01 = Math.max(0, heat01 - safeDt * 0.28);
     }
     if (shotFlashPulse > 0) {
-      shotFlashPulse = Math.max(0, shotFlashPulse - dt * 5.2);
+      shotFlashPulse = Math.max(0, shotFlashPulse - safeDt * 5.2);
     }
     if (handleKickZ > 0) {
-      handleKickZ = Math.max(0, handleKickZ - dt * 0.85);
+      handleKickZ = Math.max(0, handleKickZ - safeDt * 0.85);
       if (!reloadActive) {
         chargingHandle.position.z = -0.015 + handleKickZ;
       }
@@ -868,9 +869,9 @@ export function buildTempestAegisM249(options: {
     }
 
     // Flowing holographic energy veins along receiver
-    textures.emissiveVeinMap.offset.x = (textures.emissiveVeinMap.offset.x - dt * (0.28 + heat01 * 0.55) + 1) % 1;
-    textures.holoGlassMap.offset.x = (textures.holoGlassMap.offset.x + dt * 0.16) % 1;
-    textures.holoGlassMap.offset.y = (textures.holoGlassMap.offset.y + dt * 0.09) % 1;
+    textures.emissiveVeinMap.offset.x = (textures.emissiveVeinMap.offset.x - safeDt * (0.28 + heat01 * 0.55) + 1) % 1;
+    textures.holoGlassMap.offset.x = (textures.holoGlassMap.offset.x + safeDt * 0.16) % 1;
+    textures.holoGlassMap.offset.y = (textures.holoGlassMap.offset.y + safeDt * 0.09) % 1;
 
     // Gentle rainbow holographic hue drift on conduits & ammo tips
     const hue = (elapsedSec * (0.18 + heat01 * 0.25)) % 1;

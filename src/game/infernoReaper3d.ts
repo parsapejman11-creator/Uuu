@@ -480,8 +480,9 @@ export function buildInfernoReaperAK47(options: {
   };
 
   const updateAnimation = (dt: number, elapsedSec: number, animateVeins: boolean) => {
+    const safeDt = Math.min(0.05, Math.max(0, dt));
     if (boltKickZ > 0) {
-      boltKickZ = Math.max(0, boltKickZ - dt * 0.95);
+      boltKickZ = Math.max(0, boltKickZ - safeDt * 0.95);
       boltGroup.position.z = -0.02 + boltKickZ;
     }
     if (!animateVeins) {
@@ -490,7 +491,7 @@ export function buildInfernoReaperAK47(options: {
       return;
     }
     // Gentle molten energy flow across receiver & handguard
-    textures.emissiveVeinMap.offset.x = (textures.emissiveVeinMap.offset.x + dt * 0.16) % 1;
+    textures.emissiveVeinMap.offset.x = (textures.emissiveVeinMap.offset.x + safeDt * 0.16) % 1;
     textures.emissiveVeinMap.offset.y = Math.sin(elapsedSec * 0.7) * 0.04;
     const pulse = 0.5 + 0.5 * Math.sin(elapsedSec * 2.8);
     obsidianVeinMat.emissiveIntensity = 0.95 + pulse * 0.42 + boltKickZ * 4.0;
@@ -748,6 +749,7 @@ export class InfernoVfxPool {
   }
 
   public update(dt: number): void {
+    const safeDt = Math.min(0.05, Math.max(0, dt));
     let anyEmberActive = false;
     let matrixDirty = false;
     const cap = this.slots.length;
@@ -756,7 +758,7 @@ export class InfernoVfxPool {
       for (let i = 0; i < cap; i++) {
         const s = this.slots[i];
         if (!s.active) continue;
-        s.life -= dt;
+        s.life -= safeDt;
         if (s.life <= 0) {
           s.active = false;
           this.activeCount = Math.max(0, this.activeCount - 1);
@@ -768,11 +770,11 @@ export class InfernoVfxPool {
           continue;
         }
         anyEmberActive = true;
-        s.vel.x *= Math.max(0, 1 - dt * 2.2);
-        s.vel.z *= Math.max(0, 1 - dt * 2.2);
-        s.vel.y += s.riseAccel * dt;
-        s.pos.addScaledVector(s.vel, dt);
-        s.rotY += s.spinSpeed * dt;
+        s.vel.x *= Math.max(0, 1 - safeDt * 2.2);
+        s.vel.z *= Math.max(0, 1 - safeDt * 2.2);
+        s.vel.y += s.riseAccel * safeDt;
+        s.pos.addScaledVector(s.vel, safeDt);
+        s.rotY += s.spinSpeed * safeDt;
 
         const norm = s.life / s.maxLife;
         const sc = s.baseScale * Math.sin(Math.min(1, norm) * Math.PI * 0.85);

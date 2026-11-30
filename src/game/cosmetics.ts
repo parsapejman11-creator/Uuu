@@ -5,6 +5,7 @@
  */
 
 import {
+  ALL_SPIN_BANNERS,
   DEFAULT_SPIN_BANNER_ID,
   SPIN_BANNERS,
   SpinBannerConfig,
@@ -131,10 +132,14 @@ export const SHARDS_PER_FREE_SPIN = 5;
 export const PITY_GUARANTEE_THRESHOLD = 20;
 export const KILLS_PER_FREE_SPIN = 25;
 export const LEGENDARY_AK47_ID = 'ak_inferno_reaper';
+export const LEGENDARY_AK47_CHRISTMAS_ID = 'ak_candy_cane_sovereign';
 export const LEGENDARY_SNIPER_ID = 'awm_void_piercer';
+export const LEGENDARY_SNIPER_CHRISTMAS_ID = 'awm_frostbite_sovereign';
 export const MYTHIC_M249_ID = 'm249_tempest_aegis';
+export const EPIC_M249_SAKURA_ID = 'm249_sakura_crimson';
 export const MYTHIC_SHOTGUN_ID = 'spas12_eclipse_breacher';
 export const LEGENDARY_KATANA_ID = 'katana_sakura_moonblade';
+export const LEGENDARY_KATANA_CHRISTMAS_ID = 'katana_frostbite_sovereign';
 export const LEGENDARY_RPG_ID = 'rpg_nova_dragon';
 
 export const RARITY_META: Record<
@@ -231,6 +236,19 @@ export const COSMETIC_ITEMS: readonly CosmeticItem[] = [
     symbol: '✦',
     descriptionFa:
       'بدنه مشکی با حکاکی طلایی، رگه‌های نورانی نارنجی متحرک، جرقه‌های شلیک، شعله و ردگلوله نارنجی-طلایی، افکت و صدای کشتن ویژه.',
+  },
+  {
+    id: LEGENDARY_AK47_CHRISTMAS_ID,
+    nameFa: 'AK-47 کندی کین ساورین',
+    nameEn: 'AK-47: Candy Cane Sovereign',
+    category: 'ak47_skin',
+    rarity: 'legendary',
+    colorHex: '#e11d48',
+    accentHex: '#38bdf8',
+    colorInt: 0xe11d48,
+    symbol: '❄',
+    descriptionFa:
+      'اسکین لجندری اختصاصی کریسمس با بدنه یاقوتی، سفید برفی، راه‌راه کندی‌کین و طلای براق، ریسه چراغانی ریز روی لوله، نشان دانه برف درخشان، آویز زنگوله طلایی متحرک، دوربین هولوگرافیک باز با رتیکل دانه برف و شلیک یخی-طلایی.',
   },
 
   // === EPIC (8% total — 4 items, 2% each) ===
@@ -457,6 +475,19 @@ export const COSMETIC_ITEMS: readonly CosmeticItem[] = [
     descriptionFa:
       'بدنه مات مشکی و سفید با خطوط انرژی فیروزه‌ای-بنفش متحرک، هستهٔ انرژی پالس‌دار، دوربین هولوگرافیک فضایی، پرتو و موج گرانشی کشتن.',
   },
+  {
+    id: LEGENDARY_SNIPER_CHRISTMAS_ID,
+    nameFa: 'AWM یخزده',
+    nameEn: 'AWM: Frostbite Sovereign',
+    category: 'sniper_skin',
+    rarity: 'legendary',
+    colorHex: '#38bdf8',
+    accentHex: '#e0f2fe',
+    colorInt: 0x38bdf8,
+    symbol: '❄',
+    descriptionFa:
+      'اسکین لجندری اختصاصی کریسمس با بدنه کریستال یخی-نقره‌ای و کریستال‌های سه‌بعدی یخ، آویز دانه برف متحرک، دوربین باز هولوگرافیک بدون محدودیت دید، ردگلوله یخی و افکت خردشدن یخ هنگام کشتن.',
+  },
 
   // Sniper Spin — EPIC (3 items)
   {
@@ -621,6 +652,19 @@ export const COSMETIC_ITEMS: readonly CosmeticItem[] = [
     symbol: '✧',
     descriptionFa:
       'بدنه کرومی-سفید با پنل‌های قرمز و شیشه هولوگرافیک، دریچه‌های داغ‌شونده، شمارنده هولوگرافیک کشتن، تسمه فشنگ نورانی، ریلود سینمایی، افکت موج گرانشی + برق و رقص اختصاصی. (+۱۵٪ Aim Assist و -۱۰٪ لرزش دوربین روی M249)',
+  },
+  {
+    id: EPIC_M249_SAKURA_ID,
+    nameFa: 'M249 ساکورا کریمسون',
+    nameEn: 'M249: Sakura Crimson',
+    category: 'm249_skin',
+    rarity: 'epic',
+    colorHex: '#7a2233',
+    accentHex: '#f4a4b8',
+    colorInt: 0x7a2233,
+    symbol: '✿',
+    descriptionFa:
+      'اسکین اپیک جایزه رویداد کادو کریسمس با تم زرشکی تیره، صورتی پاستلی و نقره‌ای، طرح اختصاصی ساکورا روی بدنه و جعبه مهمات صدتیر به همراه افکت صوتی انیمه‌ای هنگام انتخاب، تجهیز و ریلود.',
   },
 
   // LMG Spin — EPIC (3 items)
@@ -937,6 +981,19 @@ export const COSMETIC_ITEMS: readonly CosmeticItem[] = [
     symbol: '❀',
     descriptionFa:
       'شمشیر کاتانای لجندری با تیغه خمیده فولاد دمشقی، لبه نورانی ساکورا، محافظ نیلوفر طلایی، منگوله ابریشمی متحرک، موج ضربه و افکت کشتن شکوفهٔ ماه.',
+  },
+  {
+    id: LEGENDARY_KATANA_CHRISTMAS_ID,
+    nameFa: 'کاتانای کریستال یخی',
+    nameEn: 'Katana: Frostbite Sovereign',
+    category: 'katana_skin',
+    rarity: 'legendary',
+    colorHex: '#38bdf8',
+    accentHex: '#fbbf24',
+    colorInt: 0x38bdf8,
+    symbol: '❄',
+    descriptionFa:
+      'اسکین لجندری اختصاصی کریسمس با تیغه خمیده کریستالی آبی یخی و سفید برفی با نقش دانه برف درخشان، محافظ سه‌بعدی دانه برف شش‌پر طلایی-نقره‌ای، دسته آبنبات‌چوبی یاقوتی-سفید با آویز زنگوله طلایی متحرک، رد ضربه یخی، افکت صوتی بلوری و انجماد و خردشدن دشمن هنگام کشتن.',
   },
   {
     id: 'tracer_sakura_bloom',
@@ -1308,8 +1365,8 @@ export function createDefaultEquipped(): EquippedCosmetics {
 
 export function createInitialCosmeticsState(todayDateKey = getLocalCalendarDateKey()): CosmeticsState {
   const pityByBanner: Record<string, number> = {};
-  for (let i = 0; i < SPIN_BANNERS.length; i++) {
-    pityByBanner[SPIN_BANNERS[i].id] = 0;
+  for (let i = 0; i < ALL_SPIN_BANNERS.length; i++) {
+    pityByBanner[ALL_SPIN_BANNERS[i].id] = 0;
   }
   return {
     version: COSMETICS_STATE_VERSION,
@@ -1546,6 +1603,15 @@ export function awardMatchWinSpin(state: CosmeticsState): { state: CosmeticsStat
   };
 }
 
+export function awardFreeSpins(state: CosmeticsState, amount = 1): CosmeticsState {
+  const safeAmount = Number.isFinite(amount) ? Math.max(0, Math.floor(amount)) : 0;
+  if (safeAmount <= 0) return state;
+  return {
+    ...state,
+    spins: Math.min(9999, state.spins + safeAmount),
+  };
+}
+
 export function recordKillsForSpinReward(
   state: CosmeticsState,
   killsDelta = 1
@@ -1603,16 +1669,18 @@ export function unlockCosmeticItem(
   state: CosmeticsState,
   itemId: string
 ): { state: CosmeticsState; alreadyOwned: boolean; unlocked: boolean } {
+  const safeState =
+    state && Array.isArray(state.ownedIds) ? state : validateCosmeticsState(state);
   if (!COSMETIC_ITEM_BY_ID.has(itemId)) {
-    return { state, alreadyOwned: false, unlocked: false };
+    return { state: safeState, alreadyOwned: false, unlocked: false };
   }
-  if (state.ownedIds.includes(itemId)) {
-    return { state, alreadyOwned: true, unlocked: false };
+  if (safeState.ownedIds.includes(itemId)) {
+    return { state: safeState, alreadyOwned: true, unlocked: false };
   }
   return {
     state: {
-      ...state,
-      ownedIds: [...state.ownedIds, itemId],
+      ...safeState,
+      ownedIds: [...safeState.ownedIds, itemId],
     },
     alreadyOwned: false,
     unlocked: true,
@@ -1621,7 +1689,7 @@ export function unlockCosmeticItem(
 
 /**
  * Strict validator for persisted CosmeticsState.
- * Drops unknown IDs, enforces category ownership, clamps numeric bounds.
+ * Drops unknown IDs, migrates legacy `owned` field if present, enforces category ownership, clamps numeric bounds.
  */
 export function validateCosmeticsState(
   raw: unknown,
@@ -1631,7 +1699,11 @@ export function validateCosmeticsState(
     return createInitialCosmeticsState(todayDateKey);
   }
   const obj = raw as Record<string, unknown>;
-  const rawOwned = Array.isArray(obj.ownedIds) ? obj.ownedIds : [];
+  const rawOwned = Array.isArray(obj.ownedIds)
+    ? obj.ownedIds
+    : Array.isArray(obj.owned)
+      ? obj.owned
+      : [];
   const validOwnedSet = new Set<string>();
   for (let i = 0; i < rawOwned.length; i++) {
     const id = rawOwned[i];
@@ -1677,8 +1749,8 @@ export function validateCosmeticsState(
       ? (obj.pityByBanner as Record<string, unknown>)
       : {};
   const pityByBanner: Record<string, number> = {};
-  for (let i = 0; i < SPIN_BANNERS.length; i++) {
-    const b = SPIN_BANNERS[i];
+  for (let i = 0; i < ALL_SPIN_BANNERS.length; i++) {
+    const b = ALL_SPIN_BANNERS[i];
     pityByBanner[b.id] =
       b.id === DEFAULT_SPIN_BANNER_ID
         ? akPity
@@ -1855,8 +1927,14 @@ export function resolveEffectiveTracerColorInt(
   if (weaponId === 'ak47' && cosmetics?.ak === LEGENDARY_AK47_ID) {
     return 0xff8c1a;
   }
+  if (weaponId === 'ak47' && cosmetics?.ak === LEGENDARY_AK47_CHRISTMAS_ID) {
+    return Math.abs(Math.floor(shotSeq)) % 2 === 0 ? 0x7dd3fc : 0xfde047;
+  }
   if (weaponId === 'sniper' && cosmetics?.sn === LEGENDARY_SNIPER_ID) {
     return 0x38e8ff;
+  }
+  if (weaponId === 'sniper' && cosmetics?.sn === LEGENDARY_SNIPER_CHRISTMAS_ID) {
+    return 0xe0f2fe;
   }
   if (weaponId === 'lmg' && cosmetics?.m249 === MYTHIC_M249_ID) {
     return resolveTempestRainbowColorInt(shotSeq, heat01);
@@ -1874,6 +1952,7 @@ export function resolveEffectiveTracerColorInt(
 /**
  * Resolves effective muzzle flash tint hex int for a shot:
  * - AK-47 with Inferno Reaper -> legendary orange-gold (#ff9224)
+ * - AK-47 with Candy Cane Sovereign -> icy winter frost-blue (#93e6ff)
  * - AWM Sniper with Void Piercer -> electric cyan-violet (#46f0ff)
  * - M249 SAW with Tempest Aegis -> prismatic crimson-white (#ff3b6b)
  * - SPAS-12 with Eclipse Breacher -> radiant golden corona (#ffc83d)
@@ -1887,8 +1966,14 @@ export function resolveEffectiveMuzzleFlashColorInt(
   if (weaponId === 'ak47' && cosmetics?.ak === LEGENDARY_AK47_ID) {
     return 0xff9224;
   }
+  if (weaponId === 'ak47' && cosmetics?.ak === LEGENDARY_AK47_CHRISTMAS_ID) {
+    return 0x93e6ff;
+  }
   if (weaponId === 'sniper' && cosmetics?.sn === LEGENDARY_SNIPER_ID) {
     return 0x46f0ff;
+  }
+  if (weaponId === 'sniper' && cosmetics?.sn === LEGENDARY_SNIPER_CHRISTMAS_ID) {
+    return 0x7dd3fc;
   }
   if (weaponId === 'lmg' && cosmetics?.m249 === MYTHIC_M249_ID) {
     return 0xff3b6b;
@@ -1901,6 +1986,83 @@ export function resolveEffectiveMuzzleFlashColorInt(
   }
   const mf = getCosmeticItem(cosmetics?.mf);
   return mf ? mf.colorInt : 0xffffff;
+}
+
+/**
+ * Checks whether a shot/weapon uses the Legendary Christmas AK-47 "Candy Cane Sovereign".
+ */
+export function isCandyCaneSovereignAk(
+  weaponId: string,
+  cosmetics?: OnlineSyncedCosmetics | null
+): boolean {
+  return weaponId === 'ak47' && cosmetics?.ak === LEGENDARY_AK47_CHRISTMAS_ID;
+}
+
+/**
+ * Checks whether a kill should trigger the Candy Cane Sovereign festive kill VFX & Kill Feed banner.
+ */
+export function isCandyCaneSovereignKill(
+  weaponId: string,
+  cosmetics?: OnlineSyncedCosmetics | null
+): boolean {
+  return isCandyCaneSovereignAk(weaponId, cosmetics);
+}
+
+export interface ChristmasKillFeedDecor {
+  variant: 'candy_cane' | 'frostbite' | 'frostbite_katana';
+  rowClassName: string;
+  weaponClassName: string;
+  weaponLabel: string;
+  weaponIconKind: 'ak47' | 'awm' | 'katana';
+  leftBracket: string;
+  rightBracket: string;
+  killerNameColorHex: string;
+}
+
+/**
+ * Resolves decorative Kill Feed banner metadata for Christmas Legendary weapons.
+ */
+export function resolveChristmasKillFeedDecor(
+  weaponId: string,
+  cosmetics?: OnlineSyncedCosmetics | null
+): ChristmasKillFeedDecor | null {
+  if (isCandyCaneSovereignKill(weaponId, cosmetics)) {
+    return {
+      variant: 'candy_cane',
+      rowClassName: 'candy-cane-legendary',
+      weaponClassName: 'kf-weapon-candy-cane',
+      weaponLabel: 'CANDY CANE AK-47',
+      weaponIconKind: 'ak47',
+      leftBracket: '❮✦ 🎄',
+      rightBracket: '🎄 ✦❯',
+      killerNameColorHex: '#fef08a',
+    };
+  }
+  if (isFrostbiteSovereignKill(weaponId, cosmetics)) {
+    return {
+      variant: 'frostbite',
+      rowClassName: 'frostbite-legendary',
+      weaponClassName: 'kf-weapon-frostbite',
+      weaponLabel: 'FROSTBITE AWM',
+      weaponIconKind: 'awm',
+      leftBracket: '《❄️ 💠',
+      rightBracket: '💠 ❄️》',
+      killerNameColorHex: '#e0f2fe',
+    };
+  }
+  if (isFrostbiteKatanaKill(weaponId, cosmetics)) {
+    return {
+      variant: 'frostbite_katana',
+      rowClassName: 'frostbite-katana-legendary',
+      weaponClassName: 'kf-weapon-frostbite-katana',
+      weaponLabel: 'FROSTBITE KATANA',
+      weaponIconKind: 'katana',
+      leftBracket: '⟪❄️ ⚔️',
+      rightBracket: '⚔️ ❄️⟫',
+      killerNameColorHex: '#fef08a',
+    };
+  }
+  return null;
 }
 
 /**
@@ -1921,6 +2083,16 @@ export function isVoidPiercerKill(
   cosmetics?: OnlineSyncedCosmetics | null
 ): boolean {
   return weaponId === 'sniper' && cosmetics?.sn === LEGENDARY_SNIPER_ID;
+}
+
+/**
+ * Checks whether a kill should trigger the Frostbite Sovereign icy shatter kill effect & Kill Feed highlight.
+ */
+export function isFrostbiteSovereignKill(
+  weaponId: string,
+  cosmetics?: OnlineSyncedCosmetics | null
+): boolean {
+  return weaponId === 'sniper' && cosmetics?.sn === LEGENDARY_SNIPER_CHRISTMAS_ID;
 }
 
 /**
@@ -1954,6 +2126,17 @@ export function isSakuraKatanaKill(
 }
 
 /**
+ * Checks whether a melee kill should trigger the Christmas Legendary "Katana: Frostbite Sovereign"
+ * Frost Shatter kill effect & dedicated Kill Feed banner.
+ */
+export function isFrostbiteKatanaKill(
+  weaponId: string,
+  cosmetics?: OnlineSyncedCosmetics | null
+): boolean {
+  return weaponId === 'katana' && cosmetics?.kt === LEGENDARY_KATANA_CHRISTMAS_ID;
+}
+
+/**
  * Checks whether an explosive kill should trigger the Legendary RPG-7V "Nova Dragon" kill effect & Kill Feed highlight.
  */
 export function isNovaDragonRpgKill(
@@ -1982,13 +2165,19 @@ export function resolveRemoteWeaponSkinAccentHex(
       return cosmetics.m249 === MYTHIC_M249_ID ? 0xff2a55 : null;
     }
     if (activeWeaponId === 'sniper') {
-      return cosmetics.sn === LEGENDARY_SNIPER_ID ? 0x38e8ff : null;
+      if (cosmetics.sn === LEGENDARY_SNIPER_ID) return 0x38e8ff;
+      if (cosmetics.sn === LEGENDARY_SNIPER_CHRISTMAS_ID) return 0x38bdf8;
+      return null;
     }
     if (activeWeaponId === 'ak47') {
-      return cosmetics.ak === LEGENDARY_AK47_ID ? 0xff7a1a : null;
+      if (cosmetics.ak === LEGENDARY_AK47_ID) return 0xff7a1a;
+      if (cosmetics.ak === LEGENDARY_AK47_CHRISTMAS_ID) return 0x38bdf8;
+      return null;
     }
     if (activeWeaponId === 'katana') {
-      return cosmetics.kt === LEGENDARY_KATANA_ID ? 0xff4d94 : null;
+      if (cosmetics.kt === LEGENDARY_KATANA_ID) return 0xff4d94;
+      if (cosmetics.kt === LEGENDARY_KATANA_CHRISTMAS_ID) return 0x38bdf8;
+      return null;
     }
     if (activeWeaponId === 'rpg') {
       return cosmetics.rpg === LEGENDARY_RPG_ID ? 0x10b981 : null;
@@ -1998,9 +2187,12 @@ export function resolveRemoteWeaponSkinAccentHex(
   if (cosmetics.sg === MYTHIC_SHOTGUN_ID) return 0xf59e0b;
   if (cosmetics.m249 === MYTHIC_M249_ID) return 0xff2a55;
   if (cosmetics.sn === LEGENDARY_SNIPER_ID) return 0x38e8ff;
+  if (cosmetics.sn === LEGENDARY_SNIPER_CHRISTMAS_ID) return 0x38bdf8;
   if (cosmetics.ak === LEGENDARY_AK47_ID) return 0xff7a1a;
+  if (cosmetics.ak === LEGENDARY_AK47_CHRISTMAS_ID) return 0x38bdf8;
   if (cosmetics.rpg === LEGENDARY_RPG_ID) return 0x10b981;
   if (cosmetics.kt === LEGENDARY_KATANA_ID) return 0xff4d94;
+  if (cosmetics.kt === LEGENDARY_KATANA_CHRISTMAS_ID) return 0x38bdf8;
   return null;
 }
 

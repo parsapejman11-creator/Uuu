@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { measureModalOpenPaint } from '../utils/perfHelpers';
 import {
   MAP_LIST,
@@ -236,8 +236,19 @@ export const OnlineModal: React.FC<OnlineModalProps> = React.memo(({
     }
   };
 
+  const feedbackTimerRef = useRef<number | null>(null);
+  const passwordSavedTimerRef = useRef<number | null>(null);
+
   useEffect(() => {
     measureModalOpenPaint('online');
+    return () => {
+      if (feedbackTimerRef.current !== null) {
+        window.clearTimeout(feedbackTimerRef.current);
+      }
+      if (passwordSavedTimerRef.current !== null) {
+        window.clearTimeout(passwordSavedTimerRef.current);
+      }
+    };
   }, []);
 
   useEffect(() => {
@@ -284,7 +295,7 @@ export const OnlineModal: React.FC<OnlineModalProps> = React.memo(({
         : { label: 'متصل', color: '#10b981', pulse: false }
       : peerStatus === 'error'
         ? { label: 'خطا', color: '#f43f5e', pulse: false }
-        : { label: 'آماده', color: '#64748b', pulse: false };
+        : { label: 'آماده', color: '#2dd4bf', pulse: false, readyGlow: true };
 
   const transportShortFa = isRelayMode
     ? 'رله (TURN)'
@@ -305,8 +316,12 @@ export const OnlineModal: React.FC<OnlineModalProps> = React.memo(({
   }, [showQrCode, shareUrl]);
 
   const flashFeedback = (kind: 'code' | 'link' | 'share' | 'paste') => {
+    if (feedbackTimerRef.current !== null) {
+      window.clearTimeout(feedbackTimerRef.current);
+    }
     setCopiedFeedback(kind);
-    window.setTimeout(() => {
+    feedbackTimerRef.current = window.setTimeout(() => {
+      feedbackTimerRef.current = null;
       setCopiedFeedback((prev) => (prev === kind ? null : prev));
     }, 1800);
   };
@@ -452,6 +467,14 @@ export const OnlineModal: React.FC<OnlineModalProps> = React.memo(({
         <div className="online-header">
           <div className="online-header-title">
             <div className="online-title-row">
+              <span className="online-heading-icon" aria-hidden="true">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                  <circle cx="12" cy="12" r="9" />
+                  <path d="M3.5 12h17" />
+                  <path d="M12 3a13 13 0 0 1 0 18" />
+                  <path d="M12 3a13 13 0 0 0 0 18" />
+                </svg>
+              </span>
               <h2 className="online-heading">
                 {isOgActive ? 'بازی آنلاین · OG' : 'بازی آنلاین'}
               </h2>
@@ -466,7 +489,7 @@ export const OnlineModal: React.FC<OnlineModalProps> = React.memo(({
                 title={statusInfo.labelFa}
               >
                 <span
-                  className={`online-status-dot ${compactStatusBadge.pulse ? 'is-pulsing' : ''}`}
+                  className={`online-status-dot ${compactStatusBadge.pulse ? 'is-pulsing' : ''} ${'readyGlow' in compactStatusBadge && compactStatusBadge.readyGlow ? 'is-ready-glow' : ''}`}
                   style={{ background: compactStatusBadge.color }}
                 />
                 <span>{compactStatusBadge.label}</span>
@@ -481,7 +504,10 @@ export const OnlineModal: React.FC<OnlineModalProps> = React.memo(({
               className={`online-header-btn ${showDiagnostics ? 'is-active' : ''}`}
               onClick={() => setShowDiagnostics((prev) => !prev)}
             >
-              {showDiagnostics ? 'بازگشت' : 'تشخیص اتصال'}
+              <svg className="online-header-btn-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M3 12h4l2.5-6 4 12 2.5-6h5" />
+              </svg>
+              <span>{showDiagnostics ? 'بازگشت' : 'تشخیص اتصال'}</span>
             </button>
             <button
               type="button"
@@ -490,7 +516,10 @@ export const OnlineModal: React.FC<OnlineModalProps> = React.memo(({
               onClick={onClose}
               aria-label="بستن پنجره آنلاین"
             >
-              بستن
+              <svg className="online-header-btn-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M18 6L6 18M6 6l12 12" />
+              </svg>
+              <span>بستن</span>
             </button>
           </div>
         </div>
@@ -1322,8 +1351,14 @@ export const OnlineModal: React.FC<OnlineModalProps> = React.memo(({
                                       className="online-chip-btn is-accent"
                                       onClick={() => {
                                         onUpdateRoomPassword?.(hostPasswordEdit);
+                                        if (passwordSavedTimerRef.current !== null) {
+                                          window.clearTimeout(passwordSavedTimerRef.current);
+                                        }
                                         setHostPasswordSaved(true);
-                                        window.setTimeout(() => setHostPasswordSaved(false), 1500);
+                                        passwordSavedTimerRef.current = window.setTimeout(() => {
+                                          passwordSavedTimerRef.current = null;
+                                          setHostPasswordSaved(false);
+                                        }, 1500);
                                       }}
                                     >
                                       {hostPasswordSaved ? 'ذخیره شد' : 'اعمال'}
@@ -1451,16 +1486,24 @@ export const OnlineModal: React.FC<OnlineModalProps> = React.memo(({
                 {/* Player Name Input */}
                 <div className="online-field">
                   <label htmlFor="online-player-name">نام شما</label>
-                  <input
-                    id="online-player-name"
-                    data-testid="input-online-player-name"
-                    type="text"
-                    maxLength={16}
-                    placeholder="نام اپراتور..."
-                    value={playerName}
-                    onChange={(e) => onChangePlayerName(e.target.value)}
-                    className="online-text-input"
-                  />
+                  <div className="online-input-with-icon">
+                    <span className="online-input-icon" aria-hidden="true">
+                      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                        <circle cx="12" cy="8.5" r="3.5" />
+                        <path d="M5 19.5v-1a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v1" />
+                      </svg>
+                    </span>
+                    <input
+                      id="online-player-name"
+                      data-testid="input-online-player-name"
+                      type="text"
+                      maxLength={16}
+                      placeholder="نام اپراتور..."
+                      value={playerName}
+                      onChange={(e) => onChangePlayerName(e.target.value)}
+                      className="online-text-input has-leading-icon"
+                    />
+                  </div>
                 </div>
 
                 {/* Two Large Touch-Friendly Primary Choice Buttons */}
@@ -1474,6 +1517,12 @@ export const OnlineModal: React.FC<OnlineModalProps> = React.memo(({
                       setHomeView('create');
                     }}
                   >
+                    <span className="online-big-icon-badge" aria-hidden="true">
+                      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <rect x="4" y="4" width="16" height="16" rx="4" />
+                        <path d="M12 8.5v7M8.5 12h7" />
+                      </svg>
+                    </span>
                     <span className="online-big-title">ساخت اتاق</span>
                     <span className="online-big-sub">ایجاد اتاق و ارسال لینک دعوت</span>
                   </button>
@@ -1487,6 +1536,14 @@ export const OnlineModal: React.FC<OnlineModalProps> = React.memo(({
                       setHomeView('join');
                     }}
                   >
+                    <span className="online-big-icon-badge" aria-hidden="true">
+                      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <circle cx="8.5" cy="14" r="3.5" />
+                        <path d="M11.3 11.8L19.5 5.5" />
+                        <path d="M16.5 7.8l2 2" />
+                        <path d="M18.5 6.2l1.8 1.8" />
+                      </svg>
+                    </span>
                     <span className="online-big-title">ورود با کد</span>
                     <span className="online-big-sub">ورود سریع با کد یا لینک اتاق</span>
                   </button>

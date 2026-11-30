@@ -576,8 +576,9 @@ export function buildSakuraKatana3D(
       slashSurge = 1.0;
     },
     updateAnimation: (dt: number, elapsedSec: number, animated = true) => {
+      const safeDt = Math.min(0.05, Math.max(0, dt));
       if (slashSurge > 0) {
-        slashSurge = Math.max(0, slashSurge - dt * 2.8);
+        slashSurge = Math.max(0, slashSurge - safeDt * 2.8);
       }
       const pulse = animated ? 0.5 + 0.5 * Math.sin(elapsedSec * 3.6) : 0.5;
       sakuraEdgeMat.emissiveIntensity = 1.85 + pulse * 0.75 + slashSurge * 2.4;
@@ -803,12 +804,13 @@ export class SakuraVfxPool {
   }
 
   public update(dt: number): void {
+    const safeDt = Math.min(0.05, Math.max(0, dt));
     let anyPetal = false;
     let dirty = false;
     for (let i = 0; i < this.petals.length; i++) {
       const p = this.petals[i];
       if (!p.active) continue;
-      p.life -= dt;
+      p.life -= safeDt;
       if (p.life <= 0) {
         p.active = false;
         this.petalInst.setMatrixAt(i, this.zeroMat);
@@ -818,12 +820,12 @@ export class SakuraVfxPool {
       anyPetal = true;
       dirty = true;
       // Air drag + soft floating flutter gravity
-      p.vel.multiplyScalar(Math.exp(-2.2 * dt));
-      p.vel.y -= 1.85 * dt;
-      p.pos.addScaledVector(p.vel, dt);
-      p.rot.x += p.rotVel.x * dt;
-      p.rot.y += p.rotVel.y * dt;
-      p.rot.z += p.rotVel.z * dt;
+      p.vel.multiplyScalar(Math.exp(-2.2 * safeDt));
+      p.vel.y -= 1.85 * safeDt;
+      p.pos.addScaledVector(p.vel, safeDt);
+      p.rot.x += p.rotVel.x * safeDt;
+      p.rot.y += p.rotVel.y * safeDt;
+      p.rot.z += p.rotVel.z * safeDt;
       const fade = Math.min(1, p.life / (p.maxLife * 0.35));
       this.dummy.position.copy(p.pos);
       this.dummy.rotation.copy(p.rot);

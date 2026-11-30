@@ -8,8 +8,23 @@ const rootDir = import.meta.dirname;
 const pkgJson = JSON.parse(fs.readFileSync(path.resolve(rootDir, 'package.json'), 'utf-8')) as {
   version?: string;
 };
-const appVersion = `v${pkgJson.version || '1.0.1'}`;
+const appVersion = `v${pkgJson.version || '1.0.5'}`;
 const buildDate = new Date().toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+
+function readUiV4CacheTag(): string {
+  try {
+    const verSource = fs.readFileSync(path.resolve(rootDir, 'src/ui-v4/version.ts'), 'utf-8');
+    const stageMatch = verSource.match(/stage:\s*'(alpha|beta|final)'/);
+    const numMatch = verSource.match(/number:\s*([1-5])/);
+    if (stageMatch && numMatch) {
+      return `v4-${stageMatch[1]}-${numMatch[1]}`;
+    }
+  } catch {
+    // Fallback tag
+  }
+  return 'v4-alpha-1';
+}
+const uiV4CacheTag = readUiV4CacheTag();
 
 export default defineConfig(async ({command}) => {
   let pwaPlugin: PluginOption;
@@ -18,7 +33,13 @@ export default defineConfig(async ({command}) => {
     pwaPlugin = VitePWA({
       registerType: 'autoUpdate',
       injectRegister: false,
-      includeAssets: ['icon.svg', 'apple-touch-icon.png'],
+      includeAssets: [
+        'icon.svg',
+        'apple-touch-icon.png',
+        'ui-v4/desert-bg-1280.webp',
+        'ui-v4/desert-bg-640.webp',
+        'assets/aistudio/img_theme_persian_tile_1795807291623_09490764.jpg',
+      ],
       manifest: {
         name: 'Bodycam Vanguard — Tactical FPS',
         short_name: 'Vanguard',
@@ -53,10 +74,10 @@ export default defineConfig(async ({command}) => {
         ],
       },
       workbox: {
-        cacheId: 'vanguard-ui-v4',
+        cacheId: `vanguard-ui-${uiV4CacheTag}`,
         skipWaiting: true,
         clientsClaim: true,
-        globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+        globPatterns: ['**/*.{js,css,html,ico,png,svg,webp,woff,woff2}'],
         globIgnores: ['**/ads/**'],
         navigateFallbackDenylist: [/^\/api\//, /\/assets\//],
         cleanupOutdatedCaches: true,
@@ -66,7 +87,7 @@ export default defineConfig(async ({command}) => {
             urlPattern: /\/ads\/.*\.(?:jpg|jpeg|webp|png)$/i,
             handler: 'CacheFirst',
             options: {
-              cacheName: 'vanguard-ad-media-v4',
+              cacheName: `vanguard-ad-media-${uiV4CacheTag}`,
               expiration: {
                 maxEntries: 16,
                 maxAgeSeconds: 60 * 60 * 24 * 30,

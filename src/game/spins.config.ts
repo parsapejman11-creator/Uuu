@@ -13,7 +13,10 @@ export type SpinBannerId =
   | 'lmg_tempest'
   | 'shotgun_eclipse'
   | 'katana_sakura'
-  | 'rpg_nova';
+  | 'rpg_nova'
+  | 'ak47_christmas'
+  | 'sniper_frostbite'
+  | 'katana_frostbite';
 
 export interface SpinBannerTheme {
   primaryHex: string;
@@ -292,9 +295,146 @@ export const SPIN_BANNERS: readonly SpinBannerConfig[] = [
   },
 ];
 
+export const CHRISTMAS_SPIN_BANNER_ID: SpinBannerId = 'ak47_christmas';
+export const CHRISTMAS_SNIPER_SPIN_BANNER_ID: SpinBannerId = 'sniper_frostbite';
+export const CHRISTMAS_KATANA_SPIN_BANNER_ID: SpinBannerId = 'katana_frostbite';
+
+export const CHRISTMAS_SPIN_BANNER: SpinBannerConfig = {
+  id: CHRISTMAS_SPIN_BANNER_ID,
+  labelFa: 'گردونه برفی کریسمس',
+  titleFa: 'AK-47 کندی کین ساورین',
+  titleEn: 'AK-47: Candy Cane Sovereign',
+  subtitleFa:
+    'اسکین لجندری اختصاصی کریسمس با بدنه یاقوتی و آبنبات‌چوبی، ریسه چراغانی روی لوله، آویز زنگوله طلایی، دوربین هولوگرافیک دانه برف و شلیک یخی-طلایی',
+  featuredItemId: 'ak_candy_cane_sovereign',
+  featuredRarity: 'legendary',
+  theme: {
+    primaryHex: '#7dd3fc',
+    secondaryHex: '#fbbf24',
+    glowRgba: 'rgba(125, 211, 252, 0.32)',
+    surfaceGradient: 'linear-gradient(155deg, rgba(10, 24, 48, 0.98), rgba(20, 12, 30, 0.99))',
+  },
+  rarityWeightsPct: {
+    mythic: 0,
+    legendary: 2,
+    epic: 8,
+    rare: 25,
+    common: 65,
+  },
+  itemIds: [
+    'ak_candy_cane_sovereign',
+    'tracer_crimson',
+    'frame_obsidian_gold',
+    'flash_crimson_prism',
+    'tracer_cyan',
+    'flash_cobalt',
+    'badge_crown',
+    'frame_cobalt_edge',
+    'tracer_ice_vapor',
+    'flash_frost_flare',
+    'flash_starlight',
+    'frame_titanium_white',
+  ],
+  pityThreshold: 20,
+  hasPity: true,
+};
+
+export const CHRISTMAS_SNIPER_SPIN_BANNER: SpinBannerConfig = {
+  id: CHRISTMAS_SNIPER_SPIN_BANNER_ID,
+  labelFa: 'گردونه یخزده کریسمس',
+  titleFa: 'AWM فراست‌بایت',
+  titleEn: 'AWM: Frostbite Sovereign',
+  subtitleFa:
+    'اسنایپر لجندری یخ‌زده کریسمس با کریستال‌های سه‌بعدی یخ، آویز دانه برف، دوربین باز هولوگرافیک و افکت خرد شدن یخ',
+  featuredItemId: 'awm_frostbite_sovereign',
+  featuredRarity: 'legendary',
+  theme: {
+    primaryHex: '#38bdf8',
+    secondaryHex: '#e0f2fe',
+    glowRgba: 'rgba(56, 189, 248, 0.34)',
+    surfaceGradient: 'linear-gradient(155deg, rgba(8, 26, 48, 0.98), rgba(10, 18, 34, 0.99))',
+  },
+  rarityWeightsPct: {
+    mythic: 0,
+    legendary: 2,
+    epic: 8,
+    rare: 25,
+    common: 65,
+  },
+  itemIds: [
+    'awm_frostbite_sovereign',
+    'tracer_void_prism',
+    'flash_plasma_nova',
+    'frame_nebula_glass',
+    'tracer_cyan',
+    'flash_cobalt',
+    'frame_cobalt_edge',
+    'tracer_ice_vapor',
+    'flash_arctic_spark',
+    'frame_titanium_white',
+    'ch_cyan',
+    'kicon_crossbeam',
+  ],
+  pityThreshold: 20,
+  hasPity: true,
+};
+
+export const CHRISTMAS_KATANA_SPIN_BANNER: SpinBannerConfig = {
+  id: CHRISTMAS_KATANA_SPIN_BANNER_ID,
+  labelFa: 'گردونه شمشیر یخی کریسمس',
+  titleFa: 'کاتانای کریستال یخی',
+  titleEn: 'Katana: Frostbite Sovereign',
+  subtitleFa:
+    'کاتانای لجندری کریسمس با تیغه کریستال یخی و دانه برف درخشان، محافظ شش‌پر طلایی-نقره‌ای، دسته آبنباتی، زنگوله طلایی، رد ضربه یخی و افکت خردشدن یخ',
+  featuredItemId: 'katana_frostbite_sovereign',
+  featuredRarity: 'legendary',
+  theme: {
+    primaryHex: '#38bdf8',
+    secondaryHex: '#fbbf24',
+    glowRgba: 'rgba(56, 189, 248, 0.34)',
+    surfaceGradient: 'linear-gradient(155deg, rgba(8, 28, 52, 0.98), rgba(26, 12, 24, 0.99))',
+  },
+  rarityWeightsPct: {
+    mythic: 0,
+    legendary: 2,
+    epic: 8,
+    rare: 25,
+    common: 65,
+  },
+  itemIds: [
+    'katana_frostbite_sovereign',
+    'tracer_crimson',
+    'frame_obsidian_gold',
+    'kicon_ember',
+    'tracer_cyan',
+    'flash_cobalt',
+    'badge_crown',
+    'kicon_sakura_slash',
+    'tracer_ice_vapor',
+    'flash_arctic_spark',
+    'frame_titanium_white',
+    'kicon_blade',
+  ],
+  pityThreshold: 20,
+  hasPity: true,
+};
+
+export const ALL_SPIN_BANNERS: readonly SpinBannerConfig[] = [
+  ...SPIN_BANNERS,
+  CHRISTMAS_SPIN_BANNER,
+  CHRISTMAS_SNIPER_SPIN_BANNER,
+  CHRISTMAS_KATANA_SPIN_BANNER,
+];
+
 export const SPIN_BANNER_BY_ID: ReadonlyMap<SpinBannerId, SpinBannerConfig> = new Map(
-  SPIN_BANNERS.map((b) => [b.id, b])
+  ALL_SPIN_BANNERS.map((b) => [b.id, b])
 );
+
+export function getVisibleSpinBanners(christmasThemeActive: boolean): readonly SpinBannerConfig[] {
+  return christmasThemeActive
+    ? [CHRISTMAS_SPIN_BANNER, CHRISTMAS_SNIPER_SPIN_BANNER, CHRISTMAS_KATANA_SPIN_BANNER, ...SPIN_BANNERS]
+    : SPIN_BANNERS;
+}
 
 export function getSpinBannerConfig(id?: string | null): SpinBannerConfig {
   if (id && SPIN_BANNER_BY_ID.has(id as SpinBannerId)) {

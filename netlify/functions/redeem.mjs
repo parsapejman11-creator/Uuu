@@ -15,20 +15,32 @@ const REDEEM_REWARD_ENTRIES = Object.freeze([
   {
     envVar: 'REDEEM_CODE_LEGENDARY_AK47',
     rewardId: 'ak_inferno_reaper',
-    // Existing AK-47 SHA-256 fallback digest preserved only when REDEEM_CODE_LEGENDARY_AK47 is unset
-    fallbackDigestHex: 'bd0f84f17c52da7fdc5414fbf6c7b8b3e22d61d1cd68e0411714f6c6153ba4c7',
+    // SHA-256 fallback digests used ONLY when REDEEM_CODE_LEGENDARY_AK47 env var is unset
+    fallbackDigestHexList: [
+      'bd0f84f17c52da7fdc5414fbf6c7b8b3e22d61d1cd68e0411714f6c6153ba4c7',
+      '35b36438983ad01f2fce3c1c2205f06024046cd7b1d3fab365b1aea7e285854f',
+      '029cb7e0c783fa86fd76bcf7bd25845528a8c100f7fad643c2cadd2a0a486d1f',
+    ],
   },
   {
     envVar: 'REDEEM_CODE_LEGENDARY_SNIPER',
     rewardId: 'awm_void_piercer',
-    // SHA-256 fallback digest used only when REDEEM_CODE_LEGENDARY_SNIPER is unset
-    fallbackDigestHex: 'ec9eddc39e740b47a3933e590cd5b855cc5464f79e723977d704688b3ff985a9',
+    // SHA-256 fallback digests used ONLY when REDEEM_CODE_LEGENDARY_SNIPER env var is unset
+    fallbackDigestHexList: [
+      'ec9eddc39e740b47a3933e590cd5b855cc5464f79e723977d704688b3ff985a9',
+      'c027a996f3e8531af32b62543e61f51b6df3ddc900d94698005a836b7dd321a3',
+      'fc24c76e6cbf812da5db0c519a930350e831f579cb43606f19be56f0694bc21f',
+    ],
   },
   {
     envVar: 'REDEEM_CODE_MYTHIC_M249',
     rewardId: 'm249_tempest_aegis',
-    // SHA-256 fallback digest used only when REDEEM_CODE_MYTHIC_M249 is unset
-    fallbackDigestHex: 'd03e5e140df2c94fb9caa0f2c0550c52e0dd728db81c2958c322538f235683ab',
+    // SHA-256 fallback digests used ONLY when REDEEM_CODE_MYTHIC_M249 env var is unset
+    fallbackDigestHexList: [
+      'd03e5e140df2c94fb9caa0f2c0550c52e0dd728db81c2958c322538f235683ab',
+      '07ed5199a3f5d01acadd73f759d0969bfc636d8c8164d0a37db16b564c4aa4cf',
+      '9dc673d3e5d40ae0b58c2c95a5f18678926b15a24480304300abdb06290ccdbd',
+    ],
   },
   {
     envVar: 'REDEEM_CODE_MYTHIC_SHOTGUN',
@@ -37,6 +49,8 @@ const REDEEM_REWARD_ENTRIES = Object.freeze([
     fallbackDigestHexList: [
       '0ab92734f12a19616a6a449cacf9acbb72dec10481dc38158aac98021c1df4e7',
       '713374afa878c773dedcd66536b7e6454cefc4f73ef1c925e09c8fb9f60a5c28',
+      '3c876a30255776d48425f89620b739689ff0c3fe5a2d02582f4795c50dc188f8',
+      '0318b987250b3430cc09b0a1fa59e67eb5e069c1c4db1900f2d7e6cceee6b97a',
     ],
   },
   {
@@ -46,6 +60,8 @@ const REDEEM_REWARD_ENTRIES = Object.freeze([
     fallbackDigestHexList: [
       'e3ea0a262d65db5ba0e30400b4c78680a694c6ad3b5f56fd5644b14effdec4b2',
       '8366f187b76e5a0a44046004497fbaf19070b73d1610447611c9b3047287f45f',
+      'e70745fa414e2aea310dbb2d8efc0a2c7cb6d4e664262679c9d0c0c08fd2ff7d',
+      '8049e42aa7f147d7d367a4b5faddf4db787e06e561942fb791b5edbf4846281a',
     ],
   },
   {
@@ -55,6 +71,8 @@ const REDEEM_REWARD_ENTRIES = Object.freeze([
     fallbackDigestHexList: [
       '9ea270e4a6f3bd4d5c22f2338afc897951931af2029a61cb0d6a482a4ca9acdb',
       'a44bfbd8032b1a8c305feba7858f1b7d40c2073c03164d6f72a3cf109a05a4bd',
+      '883252737cb637003067bb2b9365eed8cb90e8ec285cb2fc90361390750bea2e',
+      '27574327c8aab14d738fdcd5148feee761cdbc0ac90ee736cfcfd2cd73da9eb3',
     ],
   },
 ]);

@@ -149,8 +149,11 @@ export const RedeemCodeSection: React.FC<RedeemCodeSectionProps> = ({
   }, [lockoutState]);
 
   const isLocked = remainingSec > 0;
+  const safeOwnedIds = Array.isArray(ownedIds) ? ownedIds : [];
+  const safeEquipped =
+    equipped && typeof equipped === 'object' ? equipped : ({} as Partial<CosmeticsState['equipped']>);
   const allowedRewardList = Array.from(ALLOWED_REDEEM_REWARD_IDS);
-  const ownedRewardsCount = allowedRewardList.filter((id) => ownedIds.includes(id)).length;
+  const ownedRewardsCount = allowedRewardList.filter((id) => safeOwnedIds.includes(id)).length;
   const allRewardsOwned = ownedRewardsCount >= ALLOWED_REDEEM_REWARD_IDS.size;
 
   const revealedItem = revealedRewardId ? COSMETIC_ITEM_BY_ID.get(revealedRewardId) : undefined;
@@ -162,17 +165,17 @@ export const RedeemCodeSection: React.FC<RedeemCodeSectionProps> = ({
   const isRevealedMythic = isRevealedM249Mythic || isRevealedShotgunMythic;
   const isRevealedEquipped =
     revealedRewardId === MYTHIC_SHOTGUN_ID
-      ? equipped.shotgun_skin === MYTHIC_SHOTGUN_ID
+      ? safeEquipped.shotgun_skin === MYTHIC_SHOTGUN_ID
       : revealedRewardId === MYTHIC_M249_ID
-        ? equipped.m249_skin === MYTHIC_M249_ID
+        ? safeEquipped.m249_skin === MYTHIC_M249_ID
         : revealedRewardId === LEGENDARY_RPG_ID
-          ? equipped.rpg_skin === LEGENDARY_RPG_ID
+          ? safeEquipped.rpg_skin === LEGENDARY_RPG_ID
           : revealedRewardId === LEGENDARY_KATANA_ID
-            ? equipped.katana_skin === LEGENDARY_KATANA_ID
+            ? safeEquipped.katana_skin === LEGENDARY_KATANA_ID
             : revealedRewardId === LEGENDARY_SNIPER_ID
-              ? equipped.sniper_skin === LEGENDARY_SNIPER_ID
+              ? safeEquipped.sniper_skin === LEGENDARY_SNIPER_ID
               : revealedRewardId === LEGENDARY_AK47_ID
-                ? equipped.ak47_skin === LEGENDARY_AK47_ID
+                ? safeEquipped.ak47_skin === LEGENDARY_AK47_ID
                 : false;
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -201,7 +204,7 @@ export const RedeemCodeSection: React.FC<RedeemCodeSectionProps> = ({
       setLockoutState(cleared);
       setRemainingSec(0);
 
-      if (ownedIds.includes(result.rewardId)) {
+      if (safeOwnedIds.includes(result.rewardId)) {
         setFeedback({ tone: 'info', text: 'قبلاً باز شده' });
         return;
       }
