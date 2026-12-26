@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { getCachedProceduralCanvas } from './sharedPreviewRenderer';
 
 /**
  * ============================================================================
@@ -61,13 +62,6 @@ export interface WeaponMaterialLibrary {
 // 1. PROCEDURAL PBR CANVAS TEXTURES (Anodized Metal, Brushed Steel, Polymer, Wood, Glove)
 // ---------------------------------------------------------------------------
 
-function makeCanvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingContext2D | null] {
-  const c = document.createElement('canvas');
-  c.width = w;
-  c.height = h;
-  return [c, c.getContext('2d')];
-}
-
 function finalizeTexture(
   canvas: HTMLCanvasElement,
   isColor: boolean,
@@ -79,7 +73,7 @@ function finalizeTexture(
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(repeatX, repeatY);
-  tex.anisotropy = Math.min(8, Math.max(1, maxAnisotropy));
+  tex.anisotropy = Math.min(4, Math.max(1, maxAnisotropy));
   if (isColor) {
     tex.colorSpace = THREE.SRGBColorSpace;
   }
@@ -88,47 +82,40 @@ function finalizeTexture(
 }
 
 function createGunmetalMaps(maxAnisotropy: number) {
-  const [aCan, aCtx] = makeCanvas(256, 256);
-  const [rCan, rCtx] = makeCanvas(256, 256);
-
-  if (aCtx && rCtx) {
+  const aCan = getCachedProceduralCanvas('wm3d:gunmetal:albedo', 256, 256, (aCtx) => {
     const grad = aCtx.createLinearGradient(0, 0, 256, 256);
     grad.addColorStop(0, '#1f252e');
     grad.addColorStop(0.5, '#2b323d');
     grad.addColorStop(1, '#1a1f27');
     aCtx.fillStyle = grad;
     aCtx.fillRect(0, 0, 256, 256);
-
-    rCtx.fillStyle = '#5c5c5c';
-    rCtx.fillRect(0, 0, 256, 256);
-
-    // Subtle directional CNC brushed grain + worn chamfer highlights
     for (let y = 0; y < 256; y += 2) {
       const shade = 28 + ((y * 19) % 18);
       aCtx.fillStyle = `rgba(${shade + 22}, ${shade + 28}, ${shade + 36}, 0.16)`;
       aCtx.fillRect(0, y, 256, 1);
-
-      const rough = 76 + ((y * 29) % 36);
-      rCtx.fillStyle = `rgb(${rough},${rough},${rough})`;
-      rCtx.fillRect(0, y, 256, 1);
     }
-
-    // Subtle machined panel seam & rivets
     aCtx.strokeStyle = 'rgba(8, 10, 14, 0.55)';
     aCtx.lineWidth = 2;
     aCtx.strokeRect(10, 10, 236, 236);
     aCtx.strokeStyle = 'rgba(180, 198, 220, 0.14)';
     aCtx.lineWidth = 1;
     aCtx.strokeRect(12, 12, 232, 232);
-
-    // Subtle micro-speckle parkerized coat
     for (let i = 0; i < 650; i++) {
       const x = (i * 73) % 256;
       const y = (i * 137) % 256;
       aCtx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.035)' : 'rgba(0,0,0,0.06)';
       aCtx.fillRect(x, y, 2, 1);
     }
-  }
+  });
+  const rCan = getCachedProceduralCanvas('wm3d:gunmetal:rough', 256, 256, (rCtx) => {
+    rCtx.fillStyle = '#5c5c5c';
+    rCtx.fillRect(0, 0, 256, 256);
+    for (let y = 0; y < 256; y += 2) {
+      const rough = 76 + ((y * 29) % 36);
+      rCtx.fillStyle = `rgb(${rough},${rough},${rough})`;
+      rCtx.fillRect(0, y, 256, 1);
+    }
+  });
 
   return {
     albedo: finalizeTexture(aCan, true, maxAnisotropy, 1.5, 1.5),
@@ -137,29 +124,28 @@ function createGunmetalMaps(maxAnisotropy: number) {
 }
 
 function createBrushedSteelMaps(maxAnisotropy: number) {
-  const [aCan, aCtx] = makeCanvas(256, 128);
-  const [rCan, rCtx] = makeCanvas(256, 128);
-
-  if (aCtx && rCtx) {
+  const aCan = getCachedProceduralCanvas('wm3d:steel:albedo', 256, 128, (aCtx) => {
     const grad = aCtx.createLinearGradient(0, 0, 0, 128);
     grad.addColorStop(0, '#788496');
     grad.addColorStop(0.5, '#96a4b8');
     grad.addColorStop(1, '#687486');
     aCtx.fillStyle = grad;
     aCtx.fillRect(0, 0, 256, 128);
-
-    rCtx.fillStyle = '#444444';
-    rCtx.fillRect(0, 0, 256, 128);
-
     for (let y = 0; y < 128; y++) {
       const v = (y * 37) % 25;
       aCtx.fillStyle = `rgba(255, 255, 255, ${0.03 + v * 0.004})`;
       aCtx.fillRect(0, y, 256, 1);
+    }
+  });
+  const rCan = getCachedProceduralCanvas('wm3d:steel:rough', 256, 128, (rCtx) => {
+    rCtx.fillStyle = '#444444';
+    rCtx.fillRect(0, 0, 256, 128);
+    for (let y = 0; y < 128; y++) {
       const r = 46 + ((y * 53) % 40);
       rCtx.fillStyle = `rgb(${r},${r},${r})`;
       rCtx.fillRect(0, y, 256, 1);
     }
-  }
+  });
 
   return {
     albedo: finalizeTexture(aCan, true, maxAnisotropy, 2, 1),
@@ -168,20 +154,11 @@ function createBrushedSteelMaps(maxAnisotropy: number) {
 }
 
 function createPolymerStippleMaps(baseHex: string, darkHex: string, maxAnisotropy: number) {
-  const [aCan, aCtx] = makeCanvas(128, 128);
-  const [rCan, rCtx] = makeCanvas(128, 128);
-
-  if (aCtx && rCtx) {
+  const aCan = getCachedProceduralCanvas(`wm3d:poly:albedo:${baseHex}:${darkHex}`, 128, 128, (aCtx) => {
     aCtx.fillStyle = baseHex;
     aCtx.fillRect(0, 0, 128, 128);
-    rCtx.fillStyle = '#b4b4b4';
-    rCtx.fillRect(0, 0, 128, 128);
-
-    // Fine diamond tactical stippling grid
     aCtx.strokeStyle = darkHex;
     aCtx.lineWidth = 1;
-    rCtx.strokeStyle = '#d4d4d4';
-    rCtx.lineWidth = 1;
     for (let i = -128; i < 256; i += 8) {
       aCtx.beginPath();
       aCtx.moveTo(i, 0);
@@ -191,20 +168,26 @@ function createPolymerStippleMaps(baseHex: string, darkHex: string, maxAnisotrop
       aCtx.moveTo(i + 128, 0);
       aCtx.lineTo(i, 128);
       aCtx.stroke();
-
-      rCtx.beginPath();
-      rCtx.moveTo(i, 0);
-      rCtx.lineTo(i + 128, 128);
-      rCtx.stroke();
     }
-
     for (let i = 0; i < 420; i++) {
       const x = (i * 47) % 128;
       const y = (i * 89) % 128;
       aCtx.fillStyle = i % 3 === 0 ? 'rgba(255,255,255,0.035)' : 'rgba(0,0,0,0.075)';
       aCtx.fillRect(x, y, 2, 2);
     }
-  }
+  });
+  const rCan = getCachedProceduralCanvas('wm3d:poly:rough', 128, 128, (rCtx) => {
+    rCtx.fillStyle = '#b4b4b4';
+    rCtx.fillRect(0, 0, 128, 128);
+    rCtx.strokeStyle = '#d4d4d4';
+    rCtx.lineWidth = 1;
+    for (let i = -128; i < 256; i += 8) {
+      rCtx.beginPath();
+      rCtx.moveTo(i, 0);
+      rCtx.lineTo(i + 128, 128);
+      rCtx.stroke();
+    }
+  });
 
   return {
     albedo: finalizeTexture(aCan, true, maxAnisotropy, 3, 3),
@@ -213,10 +196,7 @@ function createPolymerStippleMaps(baseHex: string, darkHex: string, maxAnisotrop
 }
 
 function createWalnutWoodMaps(maxAnisotropy: number) {
-  const [aCan, aCtx] = makeCanvas(256, 128);
-  const [rCan, rCtx] = makeCanvas(256, 128);
-
-  if (aCtx && rCtx) {
+  const aCan = getCachedProceduralCanvas('wm3d:wood:albedo', 256, 128, (aCtx) => {
     const grad = aCtx.createLinearGradient(0, 0, 256, 0);
     grad.addColorStop(0, '#61341a');
     grad.addColorStop(0.35, '#7e4724');
@@ -224,11 +204,6 @@ function createWalnutWoodMaps(maxAnisotropy: number) {
     grad.addColorStop(1, '#713e1f');
     aCtx.fillStyle = grad;
     aCtx.fillRect(0, 0, 256, 128);
-
-    rCtx.fillStyle = '#929292';
-    rCtx.fillRect(0, 0, 256, 128);
-
-    // Rich organic wood grain ribbons
     for (let y = 0; y < 128; y += 2) {
       aCtx.strokeStyle = y % 6 === 0 ? 'rgba(34, 15, 6, 0.42)' : 'rgba(164, 102, 52, 0.2)';
       aCtx.lineWidth = y % 8 === 0 ? 1.8 : 1;
@@ -239,12 +214,17 @@ function createWalnutWoodMaps(maxAnisotropy: number) {
         else aCtx.lineTo(x, y + wave);
       }
       aCtx.stroke();
-
+    }
+  });
+  const rCan = getCachedProceduralCanvas('wm3d:wood:rough', 256, 128, (rCtx) => {
+    rCtx.fillStyle = '#929292';
+    rCtx.fillRect(0, 0, 256, 128);
+    for (let y = 0; y < 128; y += 2) {
       const rv = 128 + ((y * 23) % 44);
       rCtx.fillStyle = `rgb(${rv},${rv},${rv})`;
       rCtx.fillRect(0, y, 256, 2);
     }
-  }
+  });
 
   return {
     albedo: finalizeTexture(aCan, true, maxAnisotropy, 1.4, 1),
@@ -253,8 +233,7 @@ function createWalnutWoodMaps(maxAnisotropy: number) {
 }
 
 function createGloveFabricMap(maxAnisotropy: number, baseHex: string, weaveHex: string) {
-  const [c, ctx] = makeCanvas(128, 128);
-  if (ctx) {
+  const c = getCachedProceduralCanvas(`wm3d:glove:${baseHex}:${weaveHex}`, 128, 128, (ctx) => {
     ctx.fillStyle = baseHex;
     ctx.fillRect(0, 0, 128, 128);
     ctx.fillStyle = weaveHex;
@@ -265,8 +244,31 @@ function createGloveFabricMap(maxAnisotropy: number, baseHex: string, weaveHex: 
         }
       }
     }
-  }
+  });
   return finalizeTexture(c, true, maxAnisotropy, 3, 3);
+}
+
+function createScopeLensSheenMap(maxAnisotropy: number) {
+  const c = getCachedProceduralCanvas('wm3d:scope-lens-sheen', 64, 64, (ctx) => {
+    const rad = ctx.createRadialGradient(22, 20, 4, 32, 32, 34);
+    rad.addColorStop(0, '#38bdf8');
+    rad.addColorStop(0.45, '#1d4ed8');
+    rad.addColorStop(0.85, '#0f172a');
+    rad.addColorStop(1, '#020617');
+    ctx.fillStyle = rad;
+    ctx.fillRect(0, 0, 64, 64);
+
+    // Subtle diagonal anti-reflective glass coating glint
+    const glint = ctx.createLinearGradient(6, 6, 56, 56);
+    glint.addColorStop(0, 'rgba(255,255,255,0)');
+    glint.addColorStop(0.42, 'rgba(186,230,253,0.48)');
+    glint.addColorStop(0.5, 'rgba(255,255,255,0.68)');
+    glint.addColorStop(0.58, 'rgba(168,85,247,0.22)');
+    glint.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = glint;
+    ctx.fillRect(0, 0, 64, 64);
+  });
+  return finalizeTexture(c, true, maxAnisotropy, 1, 1);
 }
 
 export function createWeaponMaterialLibrary(maxAnisotropy = 4): WeaponMaterialLibrary {
@@ -456,12 +458,14 @@ export function createWeaponMaterialLibrary(maxAnisotropy = 4): WeaponMaterialLi
     })
   );
 
+  const scopeLensSheenTex = trackTex(createScopeLensSheenMap(maxAnisotropy));
   const scopeLens = trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0x1e3a8a,
+      color: 0xffffff,
+      map: scopeLensSheenTex,
       emissive: new THREE.Color(0x0284c7),
-      emissiveIntensity: 0.35,
-      metalness: 0.85,
+      emissiveIntensity: 0.36,
+      metalness: 0.88,
       roughness: 0.06,
     })
   );

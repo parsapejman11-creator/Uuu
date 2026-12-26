@@ -812,7 +812,7 @@
   justify-content: center;
   gap: 5px;
   cursor: pointer;
-  transition: all var(--lg-dur-med) var(--lg-spring);
+  transition: transform var(--lg-dur-med) var(--lg-spring), opacity var(--lg-dur-med) ease, background-color var(--lg-dur-med) ease, border-color var(--lg-dur-med) ease, color var(--lg-dur-med) ease;
 }
 
 .uiv3-tabs.is-compact .uiv3-tab-btn {
@@ -1157,7 +1157,7 @@
   text-align: right;
   cursor: pointer;
   flex-shrink: 0;
-  transition: all var(--lg-dur-fast) var(--lg-spring);
+  transition: transform var(--lg-dur-fast) var(--lg-spring), opacity var(--lg-dur-fast) ease, background-color var(--lg-dur-fast) ease, border-color var(--lg-dur-fast) ease, color var(--lg-dur-fast) ease;
 }
 
 .uiv3-rail-btn.is-active {
@@ -1466,7 +1466,7 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  transition: all var(--lg-dur-med) var(--lg-spring);
+  transition: transform var(--lg-dur-med) var(--lg-spring), opacity var(--lg-dur-med) ease, background-color var(--lg-dur-med) ease, border-color var(--lg-dur-med) ease, color var(--lg-dur-med) ease;
 }
 
 .uiv3-seg-btn.is-active {

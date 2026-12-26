@@ -85,10 +85,10 @@ export function isSoftwareWebGLCached(): boolean {
 
 /**
  * Generates a lightweight 64x32 equirectangular studio reflection DataTexture in <0.5ms.
- * Provides crisp metallic specular highlights on obsidian/gold/Damascus skins without
- * compiling PMREMGenerator + RoomEnvironment shaders on the main thread.
+ * Provides crisp metallic specular highlights & subtle viewmodel rim contrast on obsidian/gold/
+ * gunmetal/Void Piercer/Sakura skins without compiling PMREMGenerator + RoomEnvironment shaders.
  */
-function createFastStudioEnvTexture(): THREE.DataTexture {
+export function createFastStudioEnvTexture(): THREE.DataTexture {
   const w = 64;
   const h = 32;
   const data = new Uint8Array(w * h * 4);
@@ -96,15 +96,16 @@ function createFastStudioEnvTexture(): THREE.DataTexture {
     const v = y / (h - 1); // 0 = bottom, 1 = top in Three.js DataTexture
     for (let x = 0; x < w; x++) {
       const u = x / (w - 1);
-      // Soft studio softbox sky gradient + warm key lobe + cool rim lobe
-      const keyLobe = Math.exp(-(((u - 0.25) ** 2) / 0.018 + ((v - 0.78) ** 2) / 0.032));
-      const rimLobe = Math.exp(-(((u - 0.75) ** 2) / 0.022 + ((v - 0.62) ** 2) / 0.04));
-      const overheadBand = Math.exp(-(((v - 0.92) ** 2) / 0.015)) * 0.55;
-      const base = 24 + v * 42;
+      // Balanced studio softbox sky gradient + warm key lobe + crisp cool rim lobe + subtle warm bounce
+      const keyLobe = Math.exp(-(((u - 0.24) ** 2) / 0.017 + ((v - 0.78) ** 2) / 0.03));
+      const rimLobe = Math.exp(-(((u - 0.76) ** 2) / 0.02 + ((v - 0.64) ** 2) / 0.036));
+      const overheadBand = Math.exp(-(((v - 0.92) ** 2) / 0.015)) * 0.58;
+      const bounceBand = Math.exp(-(((v - 0.14) ** 2) / 0.025)) * 0.22;
+      const base = 26 + v * 44;
 
-      const r = Math.min(255, Math.round(base + keyLobe * 225 + rimLobe * 95 + overheadBand * 180));
-      const g = Math.min(255, Math.round(base + keyLobe * 208 + rimLobe * 145 + overheadBand * 185));
-      const b = Math.min(255, Math.round(base + 14 + keyLobe * 182 + rimLobe * 225 + overheadBand * 200));
+      const r = Math.min(255, Math.round(base + keyLobe * 230 + rimLobe * 102 + overheadBand * 185 + bounceBand * 110));
+      const g = Math.min(255, Math.round(base + keyLobe * 212 + rimLobe * 158 + overheadBand * 190 + bounceBand * 92));
+      const b = Math.min(255, Math.round(base + 14 + keyLobe * 184 + rimLobe * 238 + overheadBand * 208 + bounceBand * 72));
 
       const idx = (y * w + x) * 4;
       data[idx] = r;
@@ -155,9 +156,27 @@ function handlePreviewContextLost(e: Event): void {
 
 function handlePreviewContextRestored(): void {
   sharedContextLost = false;
-  if (activeClient && activeClient.isVisible && (typeof document === 'undefined' || !document.hidden)) {
-    activeClient.lastTime = performance.now();
-    scheduleNextTick();
+  if (sharedEnvTexture) {
+    sharedEnvTexture.needsUpdate = true;
+  }
+  if (activeClient) {
+    activeClient.scene.traverse((obj) => {
+      const m = (obj as THREE.Mesh).material;
+      if (!m) return;
+      const mats = Array.isArray(m) ? m : [m];
+      for (let i = 0; i < mats.length; i++) {
+        const mat = mats[i] as THREE.MeshStandardMaterial;
+        if (mat.map) mat.map.needsUpdate = true;
+        if (mat.roughnessMap) mat.roughnessMap.needsUpdate = true;
+        if (mat.bumpMap) mat.bumpMap.needsUpdate = true;
+        if (mat.emissiveMap) mat.emissiveMap.needsUpdate = true;
+        mat.needsUpdate = true;
+      }
+    });
+    if (activeClient.isVisible && (typeof document === 'undefined' || !document.hidden)) {
+      activeClient.lastTime = performance.now();
+      scheduleNextTick();
+    }
   }
 }
 

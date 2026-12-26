@@ -702,6 +702,7 @@ export function stepFirstPersonWeaponKinematics(
     adsCantRoll: number;
     weaponMotionFactor: number;
     adsSmoothMult: number;
+    landDip?: number;
   }
 ): FirstPersonWeaponKinematicsOutput {
   const dt = Math.max(0.0001, Math.min(0.05, Number.isFinite(params.dt) ? params.dt : 0.016));
@@ -736,15 +737,17 @@ export function stepFirstPersonWeaponKinematics(
   const adsDamp = 1 - state.adsBlend * 0.76;
   const walkAmp = 0.0145 * state.moveBobBlend * adsDamp * motionFactor;
   const breathAmp = 0.0024 * (1 - Math.min(1, state.moveBobBlend)) * adsDamp * motionFactor;
+  const landDipAmt = Math.max(0, Math.min(0.2, params.landDip ?? 0)) * adsDamp * motionFactor;
 
   const bobX =
     Math.cos(params.walkBobTimer) * walkAmp +
     Math.sin(state.idleBreathPhase * 0.5) * breathAmp * 0.65;
   const bobY =
     Math.sin(params.walkBobTimer * 2) * walkAmp * 0.72 +
-    Math.sin(state.idleBreathPhase) * breathAmp;
+    Math.sin(state.idleBreathPhase) * breathAmp +
+    landDipAmt * 0.24;
 
-  // Smoothly blended sprint tuck, ADS cant roll, deadzone weapon lag & lean roll
+  // Smoothly blended sprint tuck, ADS cant roll, deadzone weapon lag, landing weight dip & lean roll
   const sprintPitch = -0.2 * state.sprintBlend;
   const sprintYaw = 0.48 * state.sprintBlend;
   const sprintRoll = -0.14 * state.sprintBlend;
@@ -752,6 +755,7 @@ export function stepFirstPersonWeaponKinematics(
   const swayRotX =
     params.deadzoneLagY * 1.25 * motionFactor * adsDamp +
     sprintPitch -
+    landDipAmt * 0.52 -
     Math.sin(params.walkBobTimer * 2) * 0.014 * state.moveBobBlend * adsDamp * motionFactor;
   const swayRotY =
     params.deadzoneLagX * 1.55 * motionFactor * adsDamp +

@@ -10,24 +10,66 @@ export class SoundEngine {
   private musicBoxMasterGain: GainNode | null = null;
   private musicBoxActive = false;
 
+  private iosUnlocked = false;
+
   public unlock(): void {
-    if (!this.ctx) {
-      const AC = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      if (AC) this.ctx = new AC();
-    }
-    if (this.ctx && this.ctx.state === 'suspended') {
-      this.ctx.resume().catch(() => {});
-    }
-    if (this.ctx && !this.noiseBuf) {
-      const len = this.ctx.sampleRate;
-      this.noiseBuf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
-      const d = this.noiseBuf.getChannelData(0);
-      for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+    try {
+      if (!this.ctx && typeof window !== 'undefined') {
+        const AC =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+        if (AC) this.ctx = new AC();
+      }
+      if (!this.ctx) return;
+      if (this.ctx.state !== 'running') {
+        this.ctx.resume().catch(() => {});
+      }
+      if (!this.iosUnlocked) {
+        // 1-sample silent pulse reliably unlocks hardware audio on iOS Safari / mobile WebViews
+        const silent = this.ctx.createBuffer(1, 1, 22050);
+        const src = this.ctx.createBufferSource();
+        src.buffer = silent;
+        src.connect(this.ctx.destination);
+        src.start(0);
+        this.iosUnlocked = true;
+      }
+      if (!this.noiseBuf) {
+        const len = Math.max(1, Math.floor(this.ctx.sampleRate));
+        this.noiseBuf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+        const d = this.noiseBuf.getChannelData(0);
+        for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+      }
+    } catch {
+      // Non-fatal: ignore restricted WebView / autoplay policy errors
     }
   }
 
+  public setBackgroundSuspended(hidden: boolean): void {
+    if (!this.ctx) return;
+    try {
+      if (hidden) {
+        if (this.ctx.state === 'running') {
+          this.ctx.suspend().catch(() => {});
+        }
+      } else if (this.enabled && this.ctx.state !== 'running') {
+        this.ctx.resume().catch(() => {});
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  private canPlayNoise(): boolean {
+    if (!this.enabled || !this.ctx || !this.noiseBuf) return false;
+    if (this.ctx.state !== 'running') {
+      this.ctx.resume().catch(() => {});
+      return false;
+    }
+    return true;
+  }
+
   public playAK(): void {
-    if (!this.enabled || !this.ctx || !this.noiseBuf) return;
+    if (!this.canPlayNoise() || !this.ctx || !this.noiseBuf) return;
     const t = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     const og = this.ctx.createGain();
@@ -55,7 +97,7 @@ export class SoundEngine {
   }
 
   public playPistol(): void {
-    if (!this.enabled || !this.ctx || !this.noiseBuf) return;
+    if (!this.canPlayNoise() || !this.ctx || !this.noiseBuf) return;
     const t = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     const og = this.ctx.createGain();
@@ -82,7 +124,7 @@ export class SoundEngine {
   }
 
   public playM4Suppressed(): void {
-    if (!this.enabled || !this.ctx || !this.noiseBuf) return;
+    if (!this.canPlayNoise() || !this.ctx || !this.noiseBuf) return;
     const t = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     const og = this.ctx.createGain();
@@ -111,7 +153,7 @@ export class SoundEngine {
   }
 
   public playShotgun(): void {
-    if (!this.enabled || !this.ctx || !this.noiseBuf) return;
+    if (!this.canPlayNoise() || !this.ctx || !this.noiseBuf) return;
     const t = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     const og = this.ctx.createGain();
@@ -139,7 +181,7 @@ export class SoundEngine {
   }
 
   public playSniper(): void {
-    if (!this.enabled || !this.ctx || !this.noiseBuf) return;
+    if (!this.canPlayNoise() || !this.ctx || !this.noiseBuf) return;
     const t = this.ctx.currentTime;
     // Heavy sub-bass supersonic crack
     const osc = this.ctx.createOscillator();
@@ -184,7 +226,7 @@ export class SoundEngine {
   }
 
   public playMP5(): void {
-    if (!this.enabled || !this.ctx || !this.noiseBuf) return;
+    if (!this.canPlayNoise() || !this.ctx || !this.noiseBuf) return;
     const t = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     const og = this.ctx.createGain();
@@ -213,7 +255,7 @@ export class SoundEngine {
   }
 
   public playLMG(): void {
-    if (!this.enabled || !this.ctx || !this.noiseBuf) return;
+    if (!this.canPlayNoise() || !this.ctx || !this.noiseBuf) return;
     const t = this.ctx.currentTime;
     // Heavy belt-fed M249 SAW thump
     const osc = this.ctx.createOscillator();

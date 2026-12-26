@@ -246,18 +246,26 @@ import {
 import { APP_VERSION, BUILD_DATE, APP_CREATOR } from './game/version';
 import { PeerMultiplayerManager, AuthoritativeRoomState } from './game/peerOnline';
 import { SoundEngine } from './game/sound';
-import { disposeSharedPreviewRenderer } from './game/sharedPreviewRenderer';
+import {
+  createFastStudioEnvTexture,
+  disposeSharedPreviewRenderer,
+} from './game/sharedPreviewRenderer';
 import { disposeWeaponSnapshotRenderer } from './game/weaponSlideSnapshots';
 import {
   makeConcreteTexture,
+  makeConcreteBumpTexture,
   makeAsphaltTexture,
+  makeAsphaltRoughnessTexture,
   makeSandstoneTexture,
+  makeSandstoneBumpTexture,
   makeCrateTexture,
   makeWallTexture,
+  makeWallBumpTexture,
   makeFlashTexture,
   makeRedactedFaceTexture,
   makeNameplateTexture,
   disposeSharedProceduralTextures,
+  markAllSharedProceduralTexturesForReupload,
   setTextureQualityTier,
   getTextureQualityTier,
   type TextureQualityTier,
@@ -2144,7 +2152,7 @@ export default function App() {
       renderer = new THREE.WebGLRenderer({
         canvas,
         antialias: !isSoftwareGl && !isMobileDevice,
-        powerPreference: 'high-performance',
+        powerPreference: isMobileDevice ? 'default' : 'high-performance',
       });
     } catch {
       try {
@@ -2169,19 +2177,38 @@ export default function App() {
     scene.background = new THREE.Color(0x182232);
     scene.fog = new THREE.FogExp2(0x182232, 0.017);
 
-    // Studio RoomEnvironment reflection map (non-fatal fallback on limited GPUs; disposed cleanly on unmount)
+    // Lightweight procedural studio reflection map on mobile (zero PMREM/RoomEnvironment shader stall!)
+    // and RoomEnvironment PMREM on desktop hardware GPUs, both cleanly disposed on unmount.
     let envRT: THREE.WebGLRenderTarget | null = null;
-    try {
-      const pmremGenerator = new THREE.PMREMGenerator(renderer);
-      const roomEnvScene = new RoomEnvironment();
-      envRT = pmremGenerator.fromScene(roomEnvScene, 0.04);
-      scene.environment = envRT.texture;
-      roomEnvScene.dispose();
-      pmremGenerator.dispose();
-    } catch {
-      envRT = null;
-      scene.environment = null;
-    }
+    let fastEnvTex: THREE.DataTexture | null = null;
+    const initSceneEnvironment = () => {
+      if (envRT) {
+        envRT.dispose();
+        envRT = null;
+      }
+      if (fastEnvTex) {
+        fastEnvTex.dispose();
+        fastEnvTex = null;
+      }
+      if (isMobileDevice || isSoftwareGl) {
+        fastEnvTex = isSoftwareGl ? null : createFastStudioEnvTexture();
+        scene.environment = fastEnvTex;
+        return;
+      }
+      try {
+        const pmremGenerator = new THREE.PMREMGenerator(renderer);
+        const roomEnvScene = new RoomEnvironment();
+        envRT = pmremGenerator.fromScene(roomEnvScene, 0.04);
+        scene.environment = envRT.texture;
+        roomEnvScene.dispose();
+        pmremGenerator.dispose();
+      } catch {
+        envRT = null;
+        fastEnvTex = createFastStudioEnvTexture();
+        scene.environment = fastEnvTex;
+      }
+    };
+    initSceneEnvironment();
 
     let bodycamMode = true;
     let baseFov = 88;
@@ -2218,7 +2245,7 @@ export default function App() {
     camera.add(flashTarget);
     flashlight.target = flashTarget;
 
-    // Post-Processing Bodycam Lens Pipeline with Color Vibrance
+    // Post-Processing Bodycam Lens Pipeline with Color Vibrance & Single-Pass Hit/Damage Pulse
     let renderTarget: THREE.WebGLRenderTarget | null = null;
     const postScene = new THREE.Scene();
     const postCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
@@ -2231,6 +2258,7 @@ export default function App() {
       uUltraSharpen: { value: 0.38 },
       uVibrance: { value: 1.42 },
       uDamage: { value: 0.0 },
+      uHitPulse: { value: 0.0 },
     };
 
     const postMat = new THREE.ShaderMaterial({
@@ -2252,6 +2280,7 @@ export default function App() {
         uniform float uUltraSharpen;
         uniform float uVibrance;
         uniform float uDamage;
+        uniform float uHitPulse;
         varying vec2 vUv;
 
         float rand(vec2 co) {
@@ -2301,8 +2330,10 @@ export default function App() {
           col += n;
 
           float vig = smoothstep(0.98, 0.26, length(centered) * 1.18);
-          col *= mix(0.55, 1.0, vig);
-          col = mix(col, vec3(0.85, 0.06, 0.1), uDamage * (1.0 - vig * 0.55) * 0.65);
+          col *= mix(0.56, 1.0, vig);
+          float edgeMask = 1.0 - vig * 0.55;
+          col = mix(col, vec3(0.85, 0.06, 0.1), uDamage * edgeMask * 0.65);
+          col += vec3(0.14, 0.52, 0.68) * (uHitPulse * edgeMask * 0.28);
 
           gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
         }
@@ -2327,6 +2358,8 @@ export default function App() {
     let baseMapFogDensity = 0.015;
     let activePropCullMaxDist = isMobileDevice ? 38 : 52;
     let mapInitialized = false;
+    let webglContextLost = false;
+    let mobileShadowFrameToggle = 0;
 
     const gfx: GfxState = {
       preset: initialSavedPreset,
@@ -2416,8 +2449,8 @@ export default function App() {
     }
 
     function rebuildRenderTarget() {
-      const w = window.innerWidth;
-      const h = window.innerHeight;
+      const w = Math.max(1, window.innerWidth);
+      const h = Math.max(1, window.innerHeight);
       const aqEffects = getAdaptiveQualityEffects(adaptiveQuality.stage);
       const effectiveDpr = computeEffectivePixelRatio({
         devicePixelRatio: window.devicePixelRatio || 1,
@@ -2467,6 +2500,7 @@ export default function App() {
       lastShadowMapSize = cfg.mapSize;
       lastShadowSoft = cfg.soft;
       renderer.shadowMap.enabled = cfg.enabled;
+      renderer.shadowMap.autoUpdate = !isMobileDevice;
       renderer.shadowMap.type = cfg.soft ? THREE.PCFSoftShadowMap : THREE.BasicShadowMap;
       dirLight.castShadow = cfg.enabled;
 
@@ -2502,12 +2536,13 @@ export default function App() {
         gfx.preset === 'potato' ||
         batterySaverRef.current ||
         (gfx.preset === 'auto' && activeAutoSubTier === 'lite');
-      scene.environment = isLiteEnv || !envRT ? null : envRT.texture;
+      const activeEnv = fastEnvTex ?? envRT?.texture ?? null;
+      scene.environment = isLiteEnv || !activeEnv ? null : activeEnv;
       flashlight.visible = gfx.flashlightOn && !batterySaverRef.current;
       flashlight.intensity = gfx.preset === 'promax' ? 3.5 : isUltraTier ? 3.2 : 2.6;
-      hemiLight.intensity = flashlight.visible ? 0.9 : 1.14;
-      dirLight.intensity = flashlight.visible ? 1.22 : 1.35;
-      renderer.toneMappingExposure = gfx.preset === 'promax' ? 1.34 : isUltraTier ? 1.3 : 1.22;
+      hemiLight.intensity = flashlight.visible ? 0.94 : 1.18;
+      dirLight.intensity = flashlight.visible ? 1.26 : 1.38;
+      renderer.toneMappingExposure = gfx.preset === 'promax' ? 1.34 : isUltraTier ? 1.3 : 1.24;
     }
 
     function applyBodycamFXSettings() {
@@ -2545,9 +2580,13 @@ export default function App() {
 
     // Lazy per-map procedural texture getters (backed by sharedTextureCache in textures.ts)
     const getConcreteTex = () => makeConcreteTexture(maxAniso);
+    const getConcreteBumpTex = () => makeConcreteBumpTexture(maxAniso);
     const getAsphaltTex = () => makeAsphaltTexture(maxAniso);
+    const getAsphaltRoughTex = () => makeAsphaltRoughnessTexture(maxAniso);
     const getSandstoneTex = () => makeSandstoneTexture(maxAniso);
+    const getSandstoneBumpTex = () => makeSandstoneBumpTexture(maxAniso);
     const getWallTex = () => makeWallTexture(maxAniso);
+    const getWallBumpTex = () => makeWallBumpTexture(maxAniso);
     const getCrateTexAmber = () => makeCrateTexture('#6b481b', '#ff9f1c', maxAniso);
     const getCrateTexCyan = () => makeCrateTexture('#1b4965', '#00f0ff', maxAniso);
     const getCrateTexCrimson = () => makeCrateTexture('#691e2c', '#ff2e4c', maxAniso);
@@ -3075,6 +3114,8 @@ export default function App() {
       const matCrimson = trackMat(new THREE.MeshStandardMaterial({ color: 0xffffff, map: getCrateTexCrimson(), roughness: 0.68, metalness: 0.22 }));
       const matEmerald = trackMat(new THREE.MeshStandardMaterial({ color: 0xffffff, map: getCrateTexEmerald(), roughness: 0.68, metalness: 0.2 }));
 
+      const wallBumpTex = getWallBumpTex();
+
       if (mapId === 'warehouse') {
         // MAP 1: NEON TACTICAL WAREHOUSE
         scene.background = new THREE.Color(0x142030);
@@ -3084,7 +3125,14 @@ export default function App() {
         dirLight.color.setHex(0xfff1d6);
 
         const warehouseFloorMat = trackMat(
-          new THREE.MeshStandardMaterial({ color: 0xe2e8f0, map: getConcreteTex(), roughness: 0.78, metalness: 0.12 })
+          new THREE.MeshStandardMaterial({
+            color: 0xe2e8f0,
+            map: getConcreteTex(),
+            bumpMap: getConcreteBumpTex(),
+            bumpScale: 0.045,
+            roughness: 0.78,
+            metalness: 0.12,
+          })
         );
         const floorMesh = new THREE.Mesh(
           trackGeo(new THREE.PlaneGeometry(ARENA_HALF * 2, ARENA_HALF * 2)),
@@ -3105,7 +3153,16 @@ export default function App() {
         freezeStaticTransform(zoneCenter);
         mapRootGroup.add(zoneCenter);
 
-        const periMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xdbeafe, map: getWallTex(), roughness: 0.8, metalness: 0.12 }));
+        const periMat = trackMat(
+          new THREE.MeshStandardMaterial({
+            color: 0xdbeafe,
+            map: getWallTex(),
+            bumpMap: wallBumpTex,
+            bumpScale: 0.04,
+            roughness: 0.8,
+            metalness: 0.12,
+          })
+        );
         activeChristmasFloorMat = warehouseFloorMat;
         activeChristmasTintedMats = [
           { material: periMat, winterColorHex: 0xeef6ff, winterEmissiveHex: 0x162638, winterEmissiveIntensity: 0.12 },
@@ -3167,7 +3224,13 @@ export default function App() {
         dirLight.color.setHex(0xe0f2fe);
 
         const docksFloorMat = trackMat(
-          new THREE.MeshStandardMaterial({ color: 0xdbeafe, map: getAsphaltTex(), roughness: 0.55, metalness: 0.25 })
+          new THREE.MeshStandardMaterial({
+            color: 0xdbeafe,
+            map: getAsphaltTex(),
+            roughnessMap: getAsphaltRoughTex(),
+            roughness: 0.72,
+            metalness: 0.25,
+          })
         );
         const floorMesh = new THREE.Mesh(
           trackGeo(new THREE.PlaneGeometry(ARENA_HALF * 2, ARENA_HALF * 2)),
@@ -3179,7 +3242,16 @@ export default function App() {
         mapRootGroup.add(floorMesh);
         shootableEnvironment.push(floorMesh);
 
-        const periMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x94a3b8, map: getWallTex(), roughness: 0.75, metalness: 0.25 }));
+        const periMat = trackMat(
+          new THREE.MeshStandardMaterial({
+            color: 0x94a3b8,
+            map: getWallTex(),
+            bumpMap: wallBumpTex,
+            bumpScale: 0.04,
+            roughness: 0.75,
+            metalness: 0.25,
+          })
+        );
         activeChristmasFloorMat = docksFloorMat;
         activeChristmasTintedMats = [
           { material: periMat, winterColorHex: 0xcbe0f5, winterEmissiveHex: 0x122236, winterEmissiveIntensity: 0.14 },
@@ -3227,7 +3299,14 @@ export default function App() {
         dirLight.color.setHex(0xf8fafc);
 
         const duelFloorMat = trackMat(
-          new THREE.MeshStandardMaterial({ color: 0xdbe6f2, map: getConcreteTex(), roughness: 0.74, metalness: 0.14 })
+          new THREE.MeshStandardMaterial({
+            color: 0xdbe6f2,
+            map: getConcreteTex(),
+            bumpMap: getConcreteBumpTex(),
+            bumpScale: 0.04,
+            roughness: 0.74,
+            metalness: 0.14,
+          })
         );
         const floorMesh = new THREE.Mesh(
           trackGeo(new THREE.PlaneGeometry(ARENA_HALF * 2, ARENA_HALF * 2)),
@@ -3258,8 +3337,26 @@ export default function App() {
         freezeStaticTransform(duelRing);
         mapRootGroup.add(duelRing);
 
-        const periMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xcbd5e1, map: getWallTex(), roughness: 0.78, metalness: 0.15 }));
-        const slateCoverMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x475569, map: getWallTex(), roughness: 0.68, metalness: 0.22 }));
+        const periMat = trackMat(
+          new THREE.MeshStandardMaterial({
+            color: 0xcbd5e1,
+            map: getWallTex(),
+            bumpMap: wallBumpTex,
+            bumpScale: 0.038,
+            roughness: 0.78,
+            metalness: 0.15,
+          })
+        );
+        const slateCoverMat = trackMat(
+          new THREE.MeshStandardMaterial({
+            color: 0x475569,
+            map: getWallTex(),
+            bumpMap: wallBumpTex,
+            bumpScale: 0.03,
+            roughness: 0.68,
+            metalness: 0.22,
+          })
+        );
         activeChristmasFloorMat = duelFloorMat;
         activeChristmasTintedMats = [
           { material: periMat, winterColorHex: 0xe6f2ff, winterEmissiveHex: 0x162638, winterEmissiveIntensity: 0.12 },
@@ -3316,8 +3413,16 @@ export default function App() {
         dirLight.color.setHex(0xfff3d1);
 
         const sandstoneTex = getSandstoneTex();
+        const sandstoneBumpTex = getSandstoneBumpTex();
         const outpostFloorMat = trackMat(
-          new THREE.MeshStandardMaterial({ color: 0xfcd34d, map: sandstoneTex, roughness: 0.86, metalness: 0.04 })
+          new THREE.MeshStandardMaterial({
+            color: 0xfcd34d,
+            map: sandstoneTex,
+            bumpMap: sandstoneBumpTex,
+            bumpScale: 0.05,
+            roughness: 0.86,
+            metalness: 0.04,
+          })
         );
         const floorMesh = new THREE.Mesh(
           trackGeo(new THREE.PlaneGeometry(ARENA_HALF * 2, ARENA_HALF * 2)),
@@ -3346,6 +3451,8 @@ export default function App() {
           new THREE.MeshStandardMaterial({
             color: 0xfbbf24,
             map: sandstoneTex,
+            bumpMap: sandstoneBumpTex,
+            bumpScale: 0.04,
             roughness: 0.8,
             metalness: 0.06,
           })
@@ -4380,6 +4487,7 @@ export default function App() {
     let crosshairBloom = 0;
     let screenShake = 0;
     let damageShaderFlash = 0;
+    let hitPulseFlash = 0;
     let muzzleFlashTimer = 0;
     let walkBobTimer = 0;
     let deadzoneLagX = 0;
@@ -5634,8 +5742,12 @@ export default function App() {
     const btnPower = document.getElementById('btn-power');
     const powerCdText = document.getElementById('power-cd-text');
 
+    const hitmarkerPathEl = hitmarkerEl?.querySelector('path') ?? null;
     let hitmarkerTimeout: number | undefined;
     let alertTimeout: number | undefined;
+    let damageVignetteTimer: number | undefined;
+    let pickupFlashTimer: number | undefined;
+    let autoReloadTimer: number | undefined;
     let christmasFrostFlash01 = 0;
     let christmasFrostFlashTimer: number | undefined;
     let lastChristmasFrostOpacityStr = '';
@@ -5891,9 +6003,11 @@ export default function App() {
     }
 
     function triggerHitmarker(isHeadshot: boolean, isKill = false) {
+      if (!reducedMotionRef.current) {
+        hitPulseFlash = Math.max(hitPulseFlash, isKill ? 0.68 : isHeadshot ? 0.5 : 0.22);
+      }
       if (!hitmarkerEl) return;
-      const path = hitmarkerEl.querySelector('path');
-      if (path) path.setAttribute('stroke', isHeadshot || isKill ? '#ff2e4c' : '#ffffff');
+      if (hitmarkerPathEl) hitmarkerPathEl.setAttribute('stroke', isHeadshot || isKill ? '#ff2e4c' : '#ffffff');
       hitmarkerEl.classList.toggle('kill', isKill);
       hitmarkerEl.classList.add('active');
       window.clearTimeout(hitmarkerTimeout);
@@ -7500,7 +7614,9 @@ export default function App() {
       }
 
       if (w.mag === 0 && !cheats.infiniteAmmo && autoReloadEnabledRef.current) {
-        window.setTimeout(() => {
+        window.clearTimeout(autoReloadTimer);
+        autoReloadTimer = window.setTimeout(() => {
+          autoReloadTimer = undefined;
           if (
             autoReloadEnabledRef.current &&
             screenStateRef.current === 'playing' &&
@@ -7867,6 +7983,14 @@ export default function App() {
       const allowedIndices = getActiveLoadoutWeaponIndices();
       selectWeapon(allowedIndices[0] ?? 0, true);
 
+      window.clearTimeout(autoReloadTimer);
+      window.clearTimeout(damageVignetteTimer);
+      window.clearTimeout(pickupFlashTimer);
+      if (damageVignette) damageVignette.style.opacity = '0';
+      if (pickupFlash) pickupFlash.style.opacity = '0';
+      Object.keys(keys).forEach((k) => (keys[k] = false));
+      resetTouchInputState();
+
       score = 0;
       totalKills = 0;
       tempestSessionKills = 0;
@@ -7877,6 +8001,31 @@ export default function App() {
       offlineShotsHit = 0;
       offlineHeadshots = 0;
       camRecoilPitch = camRecoilYaw = camTargetRecoilPitch = camTargetRecoilYaw = 0;
+      camRoll = 0;
+      camLandDip = 0;
+      currentLean = 0;
+      screenShake = 0;
+      damageShaderFlash = 0;
+      hitPulseFlash = 0;
+      postUniforms.uDamage.value = 0;
+      postUniforms.uHitPulse.value = 0;
+      deadzoneLagX = 0;
+      deadzoneLagY = 0;
+      recoilPos.set(0, 0, 0);
+      recoilRot.set(0, 0, 0);
+      fpWeaponAnimState.adsBlend = 0;
+      fpWeaponAnimState.sprintBlend = 0;
+      fpWeaponAnimState.moveBobBlend = 0;
+      fpWeaponAnimState.boltKick01 = 0;
+      fpWeaponAnimState.pistolSlideKick = 0;
+      fpWeaponAnimState.deagleSlideKick = 0;
+      shotgunPumpKick = 0;
+      muzzleFlashTimer = 0;
+      muzzleFlashGroup.visible = false;
+      fireCooldown = 0;
+      wavePauseTimer = 0;
+      camera.fov = baseFov;
+      camera.updateProjectionMatrix();
       createPickups();
 
       if (quickTutorialRef.current?.active && !activeRoomOnReset) {
@@ -8188,6 +8337,7 @@ export default function App() {
       selectWeapon(nextIdx, true);
     };
 
+    const onContextMenu = (e: Event) => e.preventDefault();
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', onWindowBlur);
@@ -8195,7 +8345,7 @@ export default function App() {
     window.addEventListener('mouseup', onMouseUp);
     window.addEventListener('mousemove', onMouseMove);
     window.addEventListener('wheel', onWheel, { passive: true });
-    canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+    canvas.addEventListener('contextmenu', onContextMenu);
 
     // Mobile Touch Handlers
     const leftZone = document.getElementById('left-touch-zone');
@@ -8261,6 +8411,7 @@ export default function App() {
         sound.unlock();
         if (joyTouchId !== null) return;
         const t = e.changedTouches[0];
+        if (!t) return;
         joyTouchId = t.identifier;
         const rect = joyBase.getBoundingClientRect();
         joyOrigin.x = rect.left + rect.width / 2;
@@ -8323,6 +8474,7 @@ export default function App() {
         sound.unlock();
         if (lookTouchId !== null) return;
         const t = e.changedTouches[0];
+        if (!t) return;
         lookTouchId = t.identifier;
         lastLook.x = t.clientX;
         lastLook.y = t.clientY;
@@ -8386,8 +8538,10 @@ export default function App() {
         e.preventDefault();
         e.stopPropagation();
         sound.unlock();
-        lastFireTouchTs = Date.now();
+        if (fireTouchId !== null) return;
         const t = e.changedTouches[0];
+        if (!t) return;
+        lastFireTouchTs = Date.now();
         fireTouchId = t.identifier;
         lastFireLook.x = t.clientX;
         lastFireLook.y = t.clientY;
@@ -8452,6 +8606,41 @@ export default function App() {
         window.removeEventListener('mouseup', endFireMouse);
       });
     }
+
+    // Window-level touch/pointercancel safety net: prevents stuck fire/move/look if OS gesture cancels a touch off-element
+    const onWindowTouchRelease = (e: TouchEvent) => {
+      for (let i = 0; i < e.changedTouches.length; i++) {
+        const id = e.changedTouches[i].identifier;
+        if (id === joyTouchId) {
+          joyTouchId = null;
+          joyMoveX = 0;
+          joyMoveY = 0;
+          if (joyKnob) joyKnob.style.transform = 'translate(0px, 0px)';
+          joyBase?.classList.remove('active');
+        }
+        if (id === lookTouchId) {
+          lookTouchId = null;
+          clearPingLongPressTimer();
+        }
+        if (id === fireTouchId) {
+          fireTouchId = null;
+          isFiringInput = false;
+          btnFire?.classList.remove('pressed');
+        }
+      }
+    };
+    const onWindowPointerCancel = () => {
+      resetTouchInputState();
+    };
+    window.addEventListener('touchend', onWindowTouchRelease, { passive: true });
+    window.addEventListener('touchcancel', onWindowTouchRelease, { passive: true });
+    window.addEventListener('pointercancel', onWindowPointerCancel, { passive: true });
+    touchCleanupCallbacks.push(() => {
+      canvas.removeEventListener('contextmenu', onContextMenu);
+      window.removeEventListener('touchend', onWindowTouchRelease);
+      window.removeEventListener('touchcancel', onWindowTouchRelease);
+      window.removeEventListener('pointercancel', onWindowPointerCancel);
+    });
 
     // =========================================================
     // REAL-TIME ONLINE MULTIPLAYER CLIENT (PEERJS WEBRTC P2P + FALLBACK)
@@ -9984,6 +10173,7 @@ export default function App() {
         wakeRenderLoop(false);
       },
       pauseSession: () => {
+        Object.keys(keys).forEach((k) => (keys[k] = false));
         resetTouchInputState();
         if (document.pointerLockElement) document.exitPointerLock?.();
         markModalOpenStart(
@@ -10004,7 +10194,32 @@ export default function App() {
         setShowSettingsModal(true);
       },
       returnToTitle: () => {
+        Object.keys(keys).forEach((k) => (keys[k] = false));
         resetTouchInputState();
+        window.clearTimeout(autoReloadTimer);
+        window.clearTimeout(damageVignetteTimer);
+        window.clearTimeout(pickupFlashTimer);
+        if (damageVignette) damageVignette.style.opacity = '0';
+        if (pickupFlash) pickupFlash.style.opacity = '0';
+        isADS = false;
+        isReloading = false;
+        reloadProgress = 0;
+        lastTempestReloadPhase = 'idle';
+        lastEclipseReloadPhase = 'idle';
+        lastEclipseReloadShellIndex = -1;
+        tempestLmgModel?.applyCinematicReload(0);
+        eclipseShotgunModel?.applyCinematicReload(0);
+        cancelLocalMythicEmote(true);
+        localInspectProgress = -1;
+        damageShaderFlash = 0;
+        hitPulseFlash = 0;
+        postUniforms.uDamage.value = 0;
+        postUniforms.uHitPulse.value = 0;
+        muzzleFlashTimer = 0;
+        muzzleFlashGroup.visible = false;
+        document.getElementById('btn-ads')?.classList.remove('active-ads');
+        if (reloadIndicator) reloadIndicator.style.display = 'none';
+        setReloadBarWidth('0%');
         if (document.pointerLockElement) document.exitPointerLock?.();
         quickTutorialRef.current = null;
         setQuickTutorial(null);
@@ -10019,6 +10234,9 @@ export default function App() {
         screenStateRef.current = 'title';
         document.body.dataset.state = 'title';
         setScreenState('title');
+        syncSniperScopeState();
+        camera.fov = baseFov;
+        camera.updateProjectionMatrix();
         christmasFrostFlash01 = 0;
         syncChristmasMapDecor(false);
         syncChristmasFrostLens();
@@ -10602,6 +10820,13 @@ export default function App() {
     let lastSceneTriangles = 0;
 
     function renderScene() {
+      if (webglContextLost) return;
+      if (isMobileDevice && renderer.shadowMap.enabled && !renderer.shadowMap.autoUpdate) {
+        mobileShadowFrameToggle = (mobileShadowFrameToggle + 1) & 1;
+        if (mobileShadowFrameToggle === 0) {
+          renderer.shadowMap.needsUpdate = true;
+        }
+      }
       if (gfx.bodycamFx && renderTarget && !isSoftwareGl) {
         renderer.setRenderTarget(renderTarget);
         renderer.render(scene, camera);
@@ -10623,6 +10848,7 @@ export default function App() {
      * graphics/crosshair options can NEVER leave a black screen.
      */
     function ensureRendererReadyAndPaintFrame() {
+      if (webglContextLost) return;
       const domEl = renderer.domElement;
       if (domEl) {
         domEl.style.display = 'block';
@@ -10865,6 +11091,7 @@ export default function App() {
           autoQualityRef.current &&
           screenStateRef.current === 'playing' &&
           (gfx.preset === 'auto' ||
+            gfx.preset === 'med' ||
             gfx.preset === 'high' ||
             gfx.preset === 'ultra' ||
             gfx.preset === 'ultramax' ||
@@ -11017,12 +11244,15 @@ export default function App() {
           dirLight.target.position.set(snapX, 0, snapZ);
           dirLight.position.set(snapX + 22, 38, snapZ + 18);
           dirLight.target.updateMatrixWorld();
+          renderer.shadowMap.needsUpdate = true;
         }
       }
 
       postUniforms.uTime.value = now * 0.001;
       damageShaderFlash = Math.max(0, damageShaderFlash - dt * 2.5);
+      hitPulseFlash = hitPulseFlash > 0.002 ? hitPulseFlash * Math.exp(-6.5 * dt) : 0;
       postUniforms.uDamage.value = damageShaderFlash;
+      postUniforms.uHitPulse.value = hitPulseFlash;
 
       clockTick += dt;
       if (clockTick >= 1.0) {
@@ -11098,7 +11328,7 @@ export default function App() {
         for (let ti = 0; ti < quickTutorialTargets.length; ti++) {
           const t = quickTutorialTargets[ti];
           if (t.recoil > 0.001) {
-            t.recoil *= Math.max(0, 1 - 10 * dt);
+            t.recoil *= Math.exp(-10 * dt);
             t.board.rotation.x = -t.recoil;
             t.board.updateMatrix();
           } else if (t.board.rotation.x !== 0) {
@@ -11563,8 +11793,9 @@ export default function App() {
         isSliding: slideState.active,
         isSprinting: sprinting,
       });
-      if (Math.abs(camera.fov - targetFov) > 0.05) {
-        camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-13 * dt));
+      if (Math.abs(camera.fov - targetFov) > 0.02) {
+        camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-14.5 * dt));
+        if (Math.abs(camera.fov - targetFov) <= 0.02) camera.fov = targetFov;
         camera.updateProjectionMatrix();
       }
 
@@ -11592,6 +11823,7 @@ export default function App() {
         adsCantRoll: effectiveAdsCantRoll,
         weaponMotionFactor,
         adsSmoothMult,
+        landDip: camLandDip,
       });
 
       const effectiveAdsPos = isHoldingEclipseMythic
@@ -11844,7 +12076,8 @@ export default function App() {
             advanceTutorialFromGame('powerups', 1, sound);
             if (pickupFlash) {
               pickupFlash.style.opacity = '1';
-              window.setTimeout(() => {
+              window.clearTimeout(pickupFlashTimer);
+              pickupFlashTimer = window.setTimeout(() => {
                 pickupFlash.style.opacity = '0';
               }, 180);
             }
@@ -12379,7 +12612,8 @@ export default function App() {
             triggerChristmasFrostHitFlash(1.0);
             if (damageVignette) {
               damageVignette.style.opacity = '1';
-              window.setTimeout(() => {
+              window.clearTimeout(damageVignetteTimer);
+              damageVignetteTimer = window.setTimeout(() => {
                 damageVignette.style.opacity = '0';
               }, 170);
             }
@@ -12602,6 +12836,7 @@ export default function App() {
     }
 
     const onResize = createDebouncedCallback(() => {
+      if (webglContextLost) return;
       const w = Math.max(1, window.innerWidth);
       const h = Math.max(1, window.innerHeight);
       camera.aspect = w / h;
@@ -12613,23 +12848,37 @@ export default function App() {
       wakeRenderLoop(true);
     }, 120);
     window.addEventListener('resize', onResize);
+    window.addEventListener('orientationchange', onResize);
+    window.visualViewport?.addEventListener('resize', onResize);
 
-    // WebGL context loss/restore protection so mobile GPU resets never leave a black canvas
+    // WebGL context loss/restore protection so mobile GPU resets never leave a black canvas or black textures
     const onWebGlContextLost = (ev: Event) => {
       ev.preventDefault();
+      webglContextLost = true;
       cancelAnimationFrame(frameId);
       clearTimeout(frameId);
       mainLoopRunning = false;
     };
     const onWebGlContextRestored = () => {
+      webglContextLost = false;
+      initSceneEnvironment();
+      markAllSharedProceduralTexturesForReupload();
       rebuildRenderTarget();
       applyShadowSettings();
       applyLightingSettings();
       scene.traverse((obj) => {
-        const mesh = obj as THREE.Mesh;
-        if (mesh.material) {
-          if (Array.isArray(mesh.material)) mesh.material.forEach((m) => (m.needsUpdate = true));
-          else mesh.material.needsUpdate = true;
+        const m = (obj as THREE.Mesh).material;
+        if (!m) return;
+        const mats = Array.isArray(m) ? m : [m];
+        for (let i = 0; i < mats.length; i++) {
+          const mat = mats[i] as THREE.MeshStandardMaterial;
+          if (mat.map) mat.map.needsUpdate = true;
+          if (mat.roughnessMap) mat.roughnessMap.needsUpdate = true;
+          if (mat.bumpMap) mat.bumpMap.needsUpdate = true;
+          if (mat.normalMap) mat.normalMap.needsUpdate = true;
+          if (mat.emissiveMap) mat.emissiveMap.needsUpdate = true;
+          if (mat.alphaMap) mat.alphaMap.needsUpdate = true;
+          mat.needsUpdate = true;
         }
       });
       ensureRendererReadyAndPaintFrame();
@@ -12638,9 +12887,10 @@ export default function App() {
     renderer.domElement.addEventListener('webglcontextlost', onWebGlContextLost, false);
     renderer.domElement.addEventListener('webglcontextrestored', onWebGlContextRestored, false);
 
-    // Pause heavy WebGL rendering & stepping when tab/app goes to background; resume with zero dt jump
+    // Pause heavy WebGL rendering, audio & stepping when tab/app goes to background; resume with zero dt jump
     const onVisibilityChange = () => {
       isPageHidden = document.hidden;
+      sound.setBackgroundSuspended(isPageHidden);
       if (isPageHidden) {
         cancelAnimationFrame(frameId);
         clearTimeout(frameId);
@@ -12667,12 +12917,19 @@ export default function App() {
     return () => {
       sound.stopChristmasMusicBox();
       window.clearTimeout(christmasFrostFlashTimer);
+      window.clearTimeout(hitmarkerTimeout);
+      window.clearTimeout(alertTimeout);
+      window.clearTimeout(damageVignetteTimer);
+      window.clearTimeout(pickupFlashTimer);
+      window.clearTimeout(autoReloadTimer);
       unsubscribeAdminTheme3d();
       cancelAnimationFrame(frameId);
       clearTimeout(frameId);
       renderer.domElement.removeEventListener('webglcontextlost', onWebGlContextLost, false);
       renderer.domElement.removeEventListener('webglcontextrestored', onWebGlContextRestored, false);
       document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('orientationchange', onResize);
+      window.visualViewport?.removeEventListener('resize', onResize);
       voiceManager.dispose();
       peerManager.dispose();
       touchCleanupCallbacks.forEach((fn) => fn());
@@ -12798,6 +13055,7 @@ export default function App() {
       postQuadGeo.dispose();
       postMat.dispose();
       envRT?.dispose();
+      fastEnvTex?.dispose();
       disposeSharedProceduralTextures();
       if (renderTarget) renderTarget.dispose();
       renderer.dispose();

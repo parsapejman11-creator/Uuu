@@ -62,6 +62,147 @@ export function disposeSharedProceduralTextures(): void {
   sharedTextureCache.clear();
 }
 
+export function markAllSharedProceduralTexturesForReupload(): void {
+  sharedTextureCache.forEach((tex) => {
+    tex.needsUpdate = true;
+  });
+}
+
+function configureLinearDataTexture(
+  tex: THREE.CanvasTexture,
+  maxAnisotropy = 4,
+  repeatX = 1,
+  repeatY = 1
+): THREE.CanvasTexture {
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(repeatX, repeatY);
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.anisotropy = Math.min(4, Math.max(1, maxAnisotropy));
+  tex.needsUpdate = true;
+  return tex;
+}
+
+export function makeConcreteBumpTexture(maxAnisotropy = 4): THREE.CanvasTexture | null {
+  if (currentTextureQualityTier === 'lite') return null;
+  return getOrCreateCachedTexture('concrete-bump:standard', () => {
+    const size = 128;
+    const c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    const ctx = c.getContext('2d')!;
+    ctx.fillStyle = '#808080';
+    ctx.fillRect(0, 0, size, size);
+    for (let i = 0; i < 650; i++) {
+      const x = (i * 53) % size;
+      const y = (i * 97) % size;
+      const v = 104 + ((i * 29) % 48);
+      ctx.fillStyle = `rgb(${v},${v},${v})`;
+      ctx.fillRect(x, y, 2, 2);
+    }
+    // Expansion joints recessed sharply for directional key-light catch
+    ctx.strokeStyle = '#363636';
+    ctx.lineWidth = 2;
+    for (let p = 0; p <= size; p += 32) {
+      ctx.beginPath();
+      ctx.moveTo(p, 0);
+      ctx.lineTo(p, size);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(0, p);
+      ctx.lineTo(size, p);
+      ctx.stroke();
+    }
+    return configureLinearDataTexture(new THREE.CanvasTexture(c), maxAnisotropy, 14, 14);
+  });
+}
+
+export function makeAsphaltRoughnessTexture(maxAnisotropy = 4): THREE.CanvasTexture | null {
+  if (currentTextureQualityTier === 'lite') return null;
+  return getOrCreateCachedTexture('asphalt-rough:standard', () => {
+    const size = 128;
+    const c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    const ctx = c.getContext('2d')!;
+    ctx.fillStyle = '#b8b8b8';
+    ctx.fillRect(0, 0, size, size);
+    for (let i = 0; i < 520; i++) {
+      const x = (i * 41) % size;
+      const y = (i * 83) % size;
+      const v = 155 + ((i * 31) % 60);
+      ctx.fillStyle = `rgb(${v},${v},${v})`;
+      ctx.fillRect(x, y, 2, 2);
+    }
+    // Subtle glossy damp dock patches (lower roughness) for realistic light reflection
+    ctx.fillStyle = '#484848';
+    for (let i = 0; i < 7; i++) {
+      ctx.beginPath();
+      ctx.ellipse(((i * 37) % 104) + 12, ((i * 59) % 104) + 12, 16, 9, i * 0.65, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    return configureLinearDataTexture(new THREE.CanvasTexture(c), maxAnisotropy, 12, 12);
+  });
+}
+
+export function makeSandstoneBumpTexture(maxAnisotropy = 4): THREE.CanvasTexture | null {
+  if (currentTextureQualityTier === 'lite') return null;
+  return getOrCreateCachedTexture('sandstone-bump:standard', () => {
+    const size = 128;
+    const c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    const ctx = c.getContext('2d')!;
+    ctx.fillStyle = '#808080';
+    ctx.fillRect(0, 0, size, size);
+    for (let y = 0; y < size; y += 6) {
+      ctx.strokeStyle = y % 12 === 0 ? '#9c9c9c' : '#686868';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      for (let x = 0; x <= size; x += 16) {
+        const dy = Math.sin(x * 0.09 + y * 0.12) * 2.4;
+        if (x === 0) ctx.moveTo(x, y + dy);
+        else ctx.lineTo(x, y + dy);
+      }
+      ctx.stroke();
+    }
+    for (let i = 0; i < 420; i++) {
+      const v = 100 + ((i * 43) % 56);
+      ctx.fillStyle = `rgb(${v},${v},${v})`;
+      ctx.fillRect((i * 67) % size, (i * 29) % size, 2, 2);
+    }
+    return configureLinearDataTexture(new THREE.CanvasTexture(c), maxAnisotropy, 14, 14);
+  });
+}
+
+export function makeWallBumpTexture(maxAnisotropy = 4): THREE.CanvasTexture | null {
+  if (currentTextureQualityTier === 'lite') return null;
+  return getOrCreateCachedTexture('wall-bump:standard', () => {
+    const size = 128;
+    const c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    const ctx = c.getContext('2d')!;
+    ctx.fillStyle = '#868686';
+    ctx.fillRect(0, 0, size, size);
+    ctx.strokeStyle = '#3c3c3c';
+    ctx.lineWidth = 1.5;
+    for (let y = 0; y < size; y += 16) {
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(size, y);
+      ctx.stroke();
+    }
+    for (let i = 0; i < 360; i++) {
+      const v = 112 + ((i * 37) % 38);
+      ctx.fillStyle = `rgb(${v},${v},${v})`;
+      ctx.fillRect((i * 59) % size, (i * 89) % size, 2, 2);
+    }
+    return configureLinearDataTexture(new THREE.CanvasTexture(c), maxAnisotropy, 1, 1);
+  });
+}
+
 export function makeConcreteTexture(maxAnisotropy = 4): THREE.CanvasTexture {
   const tier = currentTextureQualityTier;
   const size = tier === 'lite' ? 128 : 256;
@@ -275,13 +416,30 @@ export function makeFlashTexture(): THREE.CanvasTexture {
     c.width = 64;
     c.height = 64;
     const ctx = c.getContext('2d')!;
-    const g = ctx.createRadialGradient(32, 32, 1, 32, 32, 31);
-    g.addColorStop(0, 'rgba(255, 255, 235, 1)');
-    g.addColorStop(0.28, 'rgba(255, 195, 70, 0.92)');
-    g.addColorStop(0.65, 'rgba(255, 100, 15, 0.32)');
+    const g = ctx.createRadialGradient(32, 32, 1, 32, 32, 30);
+    g.addColorStop(0, 'rgba(255, 255, 245, 1)');
+    g.addColorStop(0.22, 'rgba(255, 215, 110, 0.96)');
+    g.addColorStop(0.55, 'rgba(255, 120, 25, 0.38)');
     g.addColorStop(1, 'rgba(255, 80, 0, 0)');
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, 64, 64);
+
+    // Crisp tactical 4-spike star flare for punchier additive muzzle flash
+    ctx.save();
+    ctx.translate(32, 32);
+    for (let i = 0; i < 4; i++) {
+      ctx.rotate(Math.PI / 4);
+      const sg = ctx.createLinearGradient(-28, 0, 28, 0);
+      sg.addColorStop(0, 'rgba(255, 160, 40, 0)');
+      sg.addColorStop(0.5, 'rgba(255, 252, 230, 0.85)');
+      sg.addColorStop(1, 'rgba(255, 160, 40, 0)');
+      ctx.fillStyle = sg;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, i % 2 === 0 ? 27 : 21, i % 2 === 0 ? 2.4 : 1.8, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+
     const tex = new THREE.CanvasTexture(c);
     tex.colorSpace = THREE.SRGBColorSpace;
     return tex;
