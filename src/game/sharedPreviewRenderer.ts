@@ -139,7 +139,8 @@ interface ActivePreviewClient {
 }
 
 let sharedRenderer: THREE.WebGLRenderer | null = null;
-let sharedEnvTexture: THREE.DataTexture | null = null;
+let sharedEnvRT: THREE.WebGLRenderTarget | null = null;
+let sharedEnvTexture: THREE.Texture | null = null;
 let activeClient: ActivePreviewClient | null = null;
 let nextClientId = 1;
 let loopFrameId: number | null = null;
@@ -147,6 +148,35 @@ let loopIsTimeout = false;
 let idleDisposeTimer: ReturnType<typeof setTimeout> | null = null;
 let visListenerAttached = false;
 let sharedContextLost = false;
+
+function buildBakedStudioEnv(renderer: THREE.WebGLRenderer): {
+  rt: THREE.WebGLRenderTarget | null;
+  tex: THREE.Texture | null;
+} {
+  try {
+    const supportsHalfFloat =
+      renderer.extensions.has('EXT_color_buffer_half_float') ||
+      renderer.extensions.has('EXT_color_buffer_float');
+    if (!supportsHalfFloat) {
+      return { rt: null, tex: null };
+    }
+    const rawTex = createFastStudioEnvTexture();
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    renderer.setRenderTarget(null);
+    const rt = pmrem.fromEquirectangular(rawTex);
+    rawTex.dispose();
+    pmrem.dispose();
+    renderer.setRenderTarget(null);
+    return { rt, tex: rt.texture };
+  } catch {
+    try {
+      renderer.setRenderTarget(null);
+    } catch {
+      // ignore
+    }
+    return { rt: null, tex: null };
+  }
+}
 
 function handlePreviewContextLost(e: Event): void {
   e.preventDefault();
@@ -156,8 +186,17 @@ function handlePreviewContextLost(e: Event): void {
 
 function handlePreviewContextRestored(): void {
   sharedContextLost = false;
-  if (sharedEnvTexture) {
-    sharedEnvTexture.needsUpdate = true;
+  if (sharedRenderer && !isSoftwareWebGLCached()) {
+    if (sharedEnvRT) {
+      sharedEnvRT.dispose();
+      sharedEnvRT = null;
+    }
+    const baked = buildBakedStudioEnv(sharedRenderer);
+    sharedEnvRT = baked.rt;
+    sharedEnvTexture = baked.tex;
+    if (activeClient) {
+      activeClient.scene.environment = sharedEnvTexture;
+    }
   }
   if (activeClient) {
     activeClient.scene.traverse((obj) => {
@@ -204,7 +243,7 @@ function ensureSharedRenderer(): THREE.WebGLRenderer | null {
     const renderer = new THREE.WebGLRenderer({
       antialias: false,
       alpha: true,
-      powerPreference: 'low-power',
+      powerPreference: 'default',
       preserveDrawingBuffer: false,
     });
     renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -219,9 +258,14 @@ function ensureSharedRenderer(): THREE.WebGLRenderer | null {
     renderer.domElement.addEventListener('webglcontextlost', handlePreviewContextLost, false);
     renderer.domElement.addEventListener('webglcontextrestored', handlePreviewContextRestored, false);
     sharedRenderer = renderer;
-    // Software WebGL (e.g., SwiftShader) takes ~3s to compile Three.js's hidden PMREM + CubeUV PBR shaders.
-    // Keep 3-point scene lights active everywhere; enable studio IBL env texture only on hardware GPUs.
-    sharedEnvTexture = isSw ? null : createFastStudioEnvTexture();
+    if (isSw) {
+      sharedEnvRT = null;
+      sharedEnvTexture = null;
+    } else {
+      const baked = buildBakedStudioEnv(renderer);
+      sharedEnvRT = baked.rt;
+      sharedEnvTexture = baked.tex;
+    }
     return renderer;
   } catch {
     return null;
@@ -452,16 +496,16 @@ export function disposeSharedPreviewRenderer(): void {
     document.removeEventListener('visibilitychange', handleDocumentVisibility);
     visListenerAttached = false;
   }
-  if (sharedEnvTexture) {
-    sharedEnvTexture.dispose();
-    sharedEnvTexture = null;
+  if (sharedEnvRT) {
+    sharedEnvRT.dispose();
+    sharedEnvRT = null;
   }
+  sharedEnvTexture = null;
   if (sharedRenderer) {
     try {
       sharedRenderer.domElement.removeEventListener('webglcontextlost', handlePreviewContextLost, false);
       sharedRenderer.domElement.removeEventListener('webglcontextrestored', handlePreviewContextRestored, false);
       sharedRenderer.dispose();
-      sharedRenderer.forceContextLoss();
     } catch {
       // ignore
     }

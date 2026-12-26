@@ -315,12 +315,13 @@ const MainMenuV4Content: React.FC = React.memo(() => {
       launchTimerRef.current = window.setTimeout(() => {
         launchTimerRef.current = null;
         dispatch({ type: action });
-        if (action === 'OPEN_TRAINING') {
-          launchResetTimerRef.current = window.setTimeout(() => {
+        launchResetTimerRef.current = window.setTimeout(
+          () => {
             launchResetTimerRef.current = null;
             setLaunchingAction(null);
-          }, 80);
-        }
+          },
+          action === 'OPEN_TRAINING' ? 80 : 900
+        );
       }, 320);
     },
     [dispatch, launchingAction, state.reducedMotion]

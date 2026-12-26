@@ -645,7 +645,7 @@ function encodeCanvasWebp(canvas: HTMLCanvasElement, quality = 0.82): string {
 
 interface SharedStudioContext {
   renderer: THREE.WebGLRenderer;
-  envRT: THREE.WebGLRenderTarget;
+  envRT: THREE.WebGLRenderTarget | null;
   matLib: ReturnType<typeof createWeaponMaterialLibrary> | null;
   compositeCanvas: HTMLCanvasElement;
   compositeCtx: CanvasRenderingContext2D | null;
@@ -672,7 +672,7 @@ export function disposeWeaponSnapshotRenderer(): void {
     // ignore dispose errors
   }
   try {
-    ctx.envRT.dispose();
+    ctx.envRT?.dispose();
   } catch {
     // ignore
   }
@@ -705,11 +705,14 @@ function acquireSharedStudioContext(needHands: boolean): SharedStudioContext | n
   }
 
   try {
+    const isMobileUa =
+      typeof navigator !== 'undefined' &&
+      /Android|iPhone|iPad|iPod|Mobile|Opera Mini|IEMobile/i.test(navigator.userAgent);
     const renderer = new THREE.WebGLRenderer({
       alpha: true,
-      antialias: true,
+      antialias: !isMobileUa,
       preserveDrawingBuffer: true,
-      powerPreference: 'high-performance',
+      powerPreference: isMobileUa ? 'default' : 'high-performance',
     });
     renderer.setPixelRatio(1);
     renderer.setSize(SNAPSHOT_WIDTH, SNAPSHOT_HEIGHT, false);
@@ -729,11 +732,22 @@ function acquireSharedStudioContext(needHands: boolean): SharedStudioContext | n
       false
     );
 
-    const pmremGenerator = new THREE.PMREMGenerator(renderer);
-    const roomEnv = new RoomEnvironment();
-    const envRT = pmremGenerator.fromScene(roomEnv, 0.04);
-    roomEnv.dispose();
-    pmremGenerator.dispose();
+    let envRT: THREE.WebGLRenderTarget | null = null;
+    try {
+      const supportsHalfFloat =
+        renderer.extensions.has('EXT_color_buffer_half_float') ||
+        renderer.extensions.has('EXT_color_buffer_float');
+      if (supportsHalfFloat) {
+        const pmremGenerator = new THREE.PMREMGenerator(renderer);
+        const roomEnv = new RoomEnvironment();
+        envRT = pmremGenerator.fromScene(roomEnv, 0.04);
+        roomEnv.dispose();
+        pmremGenerator.dispose();
+        renderer.setRenderTarget(null);
+      }
+    } catch {
+      envRT = null;
+    }
 
     const compositeCanvas = document.createElement('canvas');
     compositeCanvas.width = SNAPSHOT_WIDTH;
@@ -1728,7 +1742,7 @@ function renderStage1PosterSingle(itemId: string): void {
   try {
     studioWeapon = buildMountedWeapon(itemId, false, null);
     const { scene, camera } = createStudioSceneAndCamera(spec, SNAPSHOT_WIDTH / SNAPSHOT_HEIGHT);
-    scene.environment = ctx.envRT.texture;
+    scene.environment = ctx.envRT?.texture ?? null;
     scene.add(studioWeapon.root);
     studioWeapon.update(0.016, 0.8);
     studioWeapon.root.updateMatrixWorld(true);
@@ -1792,7 +1806,7 @@ async function renderWeaponSlidesProgressive(featuredItemId: string): Promise<re
   try {
     studioWeapon = buildMountedWeapon(featuredItemId, false, null);
     const { scene, camera } = createStudioSceneAndCamera(spec, width / height);
-    scene.environment = ctx.envRT.texture;
+    scene.environment = ctx.envRT?.texture ?? null;
     scene.add(studioWeapon.root);
     studioWeapon.update(0.016, 0.8);
     studioWeapon.root.updateMatrixWorld(true);
@@ -1931,7 +1945,7 @@ async function renderWeaponSlidesProgressive(featuredItemId: string): Promise<re
       const fpWeapon = buildMountedWeapon(featuredItemId, true, ctx.matLib);
       try {
         const fpSceneCtx = createStudioSceneAndCamera(spec, width / height);
-        fpSceneCtx.scene.environment = ctx.envRT.texture;
+        fpSceneCtx.scene.environment = ctx.envRT?.texture ?? null;
         fpWeapon.root.position.set(...spec.hipPos);
         fpSceneCtx.scene.add(fpWeapon.root);
         fpWeapon.update(0.016, 0.8);
@@ -1969,7 +1983,7 @@ async function renderWeaponSlidesProgressive(featuredItemId: string): Promise<re
       if (spec.adsKind !== 'sniper_2d_scope' && spec.adsKind !== 'frostbite_open_chip') {
         studioWeapon.root.position.set(0, 0, 0);
         const adsSceneCtx = createStudioSceneAndCamera(spec, width / height);
-        adsSceneCtx.scene.environment = ctx.envRT.texture;
+        adsSceneCtx.scene.environment = ctx.envRT?.texture ?? null;
 
         if (spec.adsKind === 'tempest_2d_holo' || spec.adsKind === 'eclipse_2d_holo') {
           studioWeapon.setOpticVisible?.(false);

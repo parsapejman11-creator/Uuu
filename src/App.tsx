@@ -811,6 +811,7 @@ export default function App() {
     ready: false,
   });
   const [bootError, setBootError] = useState<string | null>(null);
+  const [renderRuntimeError, setRenderRuntimeError] = useState<string | null>(null);
   const [confirmResetSettings, setConfirmResetSettings] = useState<boolean>(false);
   const [showScoreboard, setShowScoreboard] = useState<boolean>(false);
   const [clientReconnecting, setClientReconnecting] = useState<{ active: boolean; remainingSec: number }>({
@@ -2177,35 +2178,57 @@ export default function App() {
     scene.background = new THREE.Color(0x182232);
     scene.fog = new THREE.FogExp2(0x182232, 0.017);
 
-    // Lightweight procedural studio reflection map on mobile (zero PMREM/RoomEnvironment shader stall!)
-    // and RoomEnvironment PMREM on desktop hardware GPUs, both cleanly disposed on unmount.
+    // Pre-baked PMREM reflection map (guarded by half-float FBO support & always baked up-front
+    // outside renderScene() so Three.js r187 WebGLEnvironments never triggers recursive PMREM
+    // generation mid-render while an offscreen renderTarget is bound on mobile WebGL2 GPUs).
     let envRT: THREE.WebGLRenderTarget | null = null;
-    let fastEnvTex: THREE.DataTexture | null = null;
     const initSceneEnvironment = () => {
       if (envRT) {
         envRT.dispose();
         envRT = null;
       }
-      if (fastEnvTex) {
-        fastEnvTex.dispose();
-        fastEnvTex = null;
-      }
-      if (isMobileDevice || isSoftwareGl) {
-        fastEnvTex = isSoftwareGl ? null : createFastStudioEnvTexture();
-        scene.environment = fastEnvTex;
+      if (isSoftwareGl) {
+        scene.environment = null;
         return;
       }
+      const supportsHalfFloatFbo =
+        renderer.extensions.has('EXT_color_buffer_half_float') ||
+        renderer.extensions.has('EXT_color_buffer_float');
+      if (!supportsHalfFloatFbo) {
+        scene.environment = null;
+        return;
+      }
+      let pmremGenerator: THREE.PMREMGenerator | null = null;
+      let rawFastEnv: THREE.DataTexture | null = null;
+      let roomEnvScene: RoomEnvironment | null = null;
       try {
-        const pmremGenerator = new THREE.PMREMGenerator(renderer);
-        const roomEnvScene = new RoomEnvironment();
-        envRT = pmremGenerator.fromScene(roomEnvScene, 0.04);
-        scene.environment = envRT.texture;
-        roomEnvScene.dispose();
-        pmremGenerator.dispose();
-      } catch {
-        envRT = null;
-        fastEnvTex = createFastStudioEnvTexture();
-        scene.environment = fastEnvTex;
+        renderer.setRenderTarget(null);
+        pmremGenerator = new THREE.PMREMGenerator(renderer);
+        if (isMobileDevice) {
+          rawFastEnv = createFastStudioEnvTexture();
+          envRT = pmremGenerator.fromEquirectangular(rawFastEnv);
+        } else {
+          roomEnvScene = new RoomEnvironment();
+          envRT = pmremGenerator.fromScene(roomEnvScene, 0.04);
+        }
+        renderer.setRenderTarget(null);
+        scene.environment = envRT?.texture ?? null;
+      } catch (err) {
+        console.warn('[Bodycam] Scene environment PMREM bake failed; continuing without IBL:', err);
+        if (envRT) {
+          envRT.dispose();
+          envRT = null;
+        }
+        scene.environment = null;
+        try {
+          renderer.setRenderTarget(null);
+        } catch {
+          // ignore
+        }
+      } finally {
+        rawFastEnv?.dispose();
+        roomEnvScene?.dispose();
+        pmremGenerator?.dispose();
       }
     };
     initSceneEnvironment();
@@ -2257,6 +2280,7 @@ export default function App() {
       uGrain: { value: 0.042 },
       uUltraSharpen: { value: 0.38 },
       uVibrance: { value: 1.42 },
+      uExposure: { value: 1.24 },
       uDamage: { value: 0.0 },
       uHitPulse: { value: 0.0 },
     };
@@ -2271,7 +2295,7 @@ export default function App() {
         }
       `,
       fragmentShader: `
-        precision mediump float;
+        precision highp float;
         uniform sampler2D tDiffuse;
         uniform float uTime;
         uniform float uFisheye;
@@ -2279,12 +2303,19 @@ export default function App() {
         uniform float uGrain;
         uniform float uUltraSharpen;
         uniform float uVibrance;
+        uniform float uExposure;
         uniform float uDamage;
         uniform float uHitPulse;
         varying vec2 vUv;
 
         float rand(vec2 co) {
-          return fract(sin(dot(co.xy ,vec2(12.9898,78.233))) * 43758.5453);
+          vec3 p3 = fract(vec3(co.xyx) * 0.1031);
+          p3 += dot(p3, p3.yzx + 33.33);
+          return fract((p3.x + p3.y) * p3.z);
+        }
+
+        vec3 acesToneMap(vec3 x) {
+          return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
         }
 
         void main() {
@@ -2320,17 +2351,21 @@ export default function App() {
             col += bright * 0.42 * uUltraSharpen;
           }
 
+          // Three.js r187 renders into WebGLRenderTarget in linear space without tone mapping;
+          // apply exposure, ACES filmic rolloff, and sRGB gamma encode so scene brightness matches direct render.
+          col = acesToneMap(max(col, vec3(0.0)) * uExposure);
+          col = pow(col, vec3(1.0 / 2.2));
+
           // Rich Color Vibrance & Contrast Grading
           float luma = dot(col, vec3(0.299, 0.587, 0.114));
           col = mix(vec3(luma), col, uVibrance);
-          col *= 1.12;
-          col = mix(col, col * col * (3.0 - 2.0 * col), 0.22);
+          col = mix(col, col * col * (3.0 - 2.0 * col), 0.14);
 
-          float n = (rand(uv * 240.0 + fract(uTime * 15.3)) - 0.5) * uGrain;
+          float n = (rand(uv * 240.0 + vec2(fract(uTime * 15.3) * 17.0, fract(uTime * 9.7) * 23.0)) - 0.5) * uGrain;
           col += n;
 
           float vig = smoothstep(0.98, 0.26, length(centered) * 1.18);
-          col *= mix(0.56, 1.0, vig);
+          col *= mix(0.62, 1.0, vig);
           float edgeMask = 1.0 - vig * 0.55;
           col = mix(col, vec3(0.85, 0.06, 0.1), uDamage * edgeMask * 0.65);
           col += vec3(0.14, 0.52, 0.68) * (uHitPulse * edgeMask * 0.28);
@@ -2359,6 +2394,10 @@ export default function App() {
     let activePropCullMaxDist = isMobileDevice ? 38 : 52;
     let mapInitialized = false;
     let webglContextLost = false;
+    let contextLostBannerTimer: number | undefined;
+    let postFxFallbackToDirect = false;
+    let postFxFramebufferChecked = false;
+    let consecutiveRenderErrors = 0;
     let mobileShadowFrameToggle = 0;
 
     const gfx: GfxState = {
@@ -2449,8 +2488,8 @@ export default function App() {
     }
 
     function rebuildRenderTarget() {
-      const w = Math.max(1, window.innerWidth);
-      const h = Math.max(1, window.innerHeight);
+      const w = Math.max(1, window.innerWidth || renderer.domElement?.clientWidth || 1280);
+      const h = Math.max(1, window.innerHeight || renderer.domElement?.clientHeight || 720);
       const aqEffects = getAdaptiveQualityEffects(adaptiveQuality.stage);
       const effectiveDpr = computeEffectivePixelRatio({
         devicePixelRatio: window.devicePixelRatio || 1,
@@ -2470,17 +2509,28 @@ export default function App() {
         renderTarget.dispose();
         renderTarget = null;
       }
-      if (gfx.bodycamFx && !isSoftwareGl) {
-        const rw = Math.max(160, Math.floor(w * effectiveDpr));
-        const rh = Math.max(120, Math.floor(h * effectiveDpr));
-        renderTarget = new THREE.WebGLRenderTarget(rw, rh, {
-          minFilter: THREE.LinearFilter,
-          magFilter: THREE.LinearFilter,
-          format: THREE.RGBAFormat,
-          depthBuffer: true,
-          stencilBuffer: false,
-        });
-        postUniforms.tDiffuse.value = renderTarget.texture;
+      postFxFramebufferChecked = false;
+      if (gfx.bodycamFx && !isSoftwareGl && !postFxFallbackToDirect) {
+        try {
+          const rw = Math.max(160, Math.floor(w * effectiveDpr));
+          const rh = Math.max(120, Math.floor(h * effectiveDpr));
+          renderTarget = new THREE.WebGLRenderTarget(rw, rh, {
+            minFilter: THREE.LinearFilter,
+            magFilter: THREE.LinearFilter,
+            format: THREE.RGBAFormat,
+            type: THREE.UnsignedByteType,
+            depthBuffer: true,
+            stencilBuffer: false,
+          });
+          postUniforms.tDiffuse.value = renderTarget.texture;
+        } catch (err) {
+          console.warn('[Bodycam] RenderTarget allocation failed; using direct render:', err);
+          renderTarget = null;
+          postUniforms.tDiffuse.value = null;
+          postFxFallbackToDirect = true;
+        }
+      } else {
+        postUniforms.tDiffuse.value = null;
       }
     }
 
@@ -2501,7 +2551,7 @@ export default function App() {
       lastShadowSoft = cfg.soft;
       renderer.shadowMap.enabled = cfg.enabled;
       renderer.shadowMap.autoUpdate = !isMobileDevice;
-      renderer.shadowMap.type = cfg.soft ? THREE.PCFSoftShadowMap : THREE.BasicShadowMap;
+      renderer.shadowMap.type = cfg.soft ? THREE.PCFShadowMap : THREE.BasicShadowMap;
       dirLight.castShadow = cfg.enabled;
 
       if (dirLight.shadow.map && (!cfg.enabled || shadowConfigChanged)) {
@@ -2526,6 +2576,7 @@ export default function App() {
           }
         });
       }
+      mobileShadowFrameToggle = 0;
       renderer.shadowMap.needsUpdate = cfg.enabled;
     }
 
@@ -2536,13 +2587,14 @@ export default function App() {
         gfx.preset === 'potato' ||
         batterySaverRef.current ||
         (gfx.preset === 'auto' && activeAutoSubTier === 'lite');
-      const activeEnv = fastEnvTex ?? envRT?.texture ?? null;
+      const activeEnv = envRT?.texture ?? null;
       scene.environment = isLiteEnv || !activeEnv ? null : activeEnv;
       flashlight.visible = gfx.flashlightOn && !batterySaverRef.current;
       flashlight.intensity = gfx.preset === 'promax' ? 3.5 : isUltraTier ? 3.2 : 2.6;
       hemiLight.intensity = flashlight.visible ? 0.94 : 1.18;
       dirLight.intensity = flashlight.visible ? 1.26 : 1.38;
       renderer.toneMappingExposure = gfx.preset === 'promax' ? 1.34 : isUltraTier ? 1.3 : 1.24;
+      postUniforms.uExposure.value = renderer.toneMappingExposure;
     }
 
     function applyBodycamFXSettings() {
@@ -10046,89 +10098,115 @@ export default function App() {
     // Expose Engine API to React UI
     engineApiRef.current = {
       startSession: (mode: GamePlayMode, customTraining?: TrainingConfig) => {
-        sound.unlock();
-        const activeRoomAtStart = peerManager.getRoom();
-        const isFirstOfflineCampaign =
-          mode === 'campaign' &&
-          !activeRoomAtStart &&
-          !initUrlParams.get('autostart') &&
-          shouldAutoStartQuickTutorial(readQuickTutorialDoneFlag(), false);
+        try {
+          setRenderRuntimeError(null);
+          consecutiveRenderErrors = 0;
+          sound.unlock();
+          const activeRoomAtStart = peerManager.getRoom();
+          const isFirstOfflineCampaign =
+            mode === 'campaign' &&
+            !activeRoomAtStart &&
+            !initUrlParams.get('autostart') &&
+            shouldAutoStartQuickTutorial(readQuickTutorialDoneFlag(), false);
 
-        if (isFirstOfflineCampaign) {
-          const qt = createQuickTutorialState(slideAlphaEnabledRef.current);
-          quickTutorialRef.current = qt;
-          setQuickTutorial(qt);
-        } else {
-          quickTutorialRef.current = null;
-          setQuickTutorial(null);
-          clearQuickTutorialTargets();
-        }
-
-        playModeRef.current = mode;
-        setPlayMode(mode);
-        setShowTrainingModal(false);
-        setShowSettingsModal(false);
-        setShowOnlineModal(false);
-        setShowLayoutEditor(false);
-        setShowSkinsModal(false);
-        setShowSpinModal(false);
-        lockMatchCosmeticsForNewMatch();
-        resetGame(mode, customTraining);
-        anyMenuOverlayOpenRef.current = false;
-        sound.stopChristmasMusicBox();
-        disposeSharedPreviewRenderer();
-        disposeWeaponSnapshotRenderer();
-        christmasFrostFlash01 = 0;
-        screenStateRef.current = 'playing';
-        document.body.dataset.state = 'playing';
-        setScreenState('playing');
-        syncChristmasMapDecor(false, true);
-        syncChristmasFrostLens();
-        ensureRendererReadyAndPaintFrame();
-        wakeRenderLoop(false);
-        if (mode === 'campaign' && peerManager.getRole() === 'host' && activeRoomAtStart) {
-          peerManager.applyWinningMapVoteOnHost();
-          if (isRoundBasedMode(activeRoomAtStart.mode)) {
-            peerManager.beginAuthoritativeRoundCountdown();
+          if (isFirstOfflineCampaign) {
+            const qt = createQuickTutorialState(slideAlphaEnabledRef.current);
+            quickTutorialRef.current = qt;
+            setQuickTutorial(qt);
+          } else {
+            quickTutorialRef.current = null;
+            setQuickTutorial(null);
+            clearQuickTutorialTargets();
           }
-        }
-        if (document.activeElement instanceof HTMLElement) {
-          document.activeElement.blur();
+
+          playModeRef.current = mode;
+          setPlayMode(mode);
+          setShowTrainingModal(false);
+          setShowSettingsModal(false);
+          setShowOnlineModal(false);
+          setShowLayoutEditor(false);
+          setShowSkinsModal(false);
+          setShowSpinModal(false);
+          setShowOgIntro(false);
+          lockMatchCosmeticsForNewMatch();
+          resetGame(mode, customTraining);
+          anyMenuOverlayOpenRef.current = false;
+          sound.stopChristmasMusicBox();
+          disposeSharedPreviewRenderer();
+          disposeWeaponSnapshotRenderer();
+          christmasFrostFlash01 = 0;
+          mobileShadowFrameToggle = 0;
+          if (renderer.shadowMap.enabled) {
+            renderer.shadowMap.needsUpdate = true;
+          }
+          screenStateRef.current = 'playing';
+          document.body.dataset.state = 'playing';
+          setScreenState('playing');
+          syncChristmasMapDecor(false, true);
+          syncChristmasFrostLens();
+          ensureRendererReadyAndPaintFrame();
+          wakeRenderLoop(false);
+          if (mode === 'campaign' && peerManager.getRole() === 'host' && activeRoomAtStart) {
+            peerManager.applyWinningMapVoteOnHost();
+            if (isRoundBasedMode(activeRoomAtStart.mode)) {
+              peerManager.beginAuthoritativeRoundCountdown();
+            }
+          }
+          if (document.activeElement instanceof HTMLElement) {
+            document.activeElement.blur();
+          }
+        } catch (err) {
+          console.error('[Bodycam] Failed to start match session:', err);
+          const msg = err instanceof Error ? err.message : String(err);
+          setRenderRuntimeError(`خطا در ورود به بازی (${msg.slice(0, 120)})`);
         }
       },
       startQuickTutorial: () => {
-        sound.unlock();
-        if (peerManager.getRoom()) {
-          showCenterAlert('آموزش کوتاه فقط در حالت آفلاین فعال است', 1800);
-          return;
-        }
-        const qt = createQuickTutorialState(slideAlphaEnabledRef.current);
-        quickTutorialRef.current = qt;
-        setQuickTutorial(qt);
-        playModeRef.current = 'campaign';
-        setPlayMode('campaign');
-        setShowTrainingModal(false);
-        setShowSettingsModal(false);
-        setShowOnlineModal(false);
-        setShowLayoutEditor(false);
-        setShowSkinsModal(false);
-        setShowSpinModal(false);
-        lockMatchCosmeticsForNewMatch();
-        resetGame('campaign');
-        anyMenuOverlayOpenRef.current = false;
-        sound.stopChristmasMusicBox();
-        disposeSharedPreviewRenderer();
-        disposeWeaponSnapshotRenderer();
-        christmasFrostFlash01 = 0;
-        screenStateRef.current = 'playing';
-        document.body.dataset.state = 'playing';
-        setScreenState('playing');
-        syncChristmasMapDecor(false, true);
-        syncChristmasFrostLens();
-        ensureRendererReadyAndPaintFrame();
-        wakeRenderLoop(false);
-        if (document.activeElement instanceof HTMLElement) {
-          document.activeElement.blur();
+        try {
+          setRenderRuntimeError(null);
+          consecutiveRenderErrors = 0;
+          sound.unlock();
+          if (peerManager.getRoom()) {
+            showCenterAlert('آموزش کوتاه فقط در حالت آفلاین فعال است', 1800);
+            return;
+          }
+          const qt = createQuickTutorialState(slideAlphaEnabledRef.current);
+          quickTutorialRef.current = qt;
+          setQuickTutorial(qt);
+          playModeRef.current = 'campaign';
+          setPlayMode('campaign');
+          setShowTrainingModal(false);
+          setShowSettingsModal(false);
+          setShowOnlineModal(false);
+          setShowLayoutEditor(false);
+          setShowSkinsModal(false);
+          setShowSpinModal(false);
+          setShowOgIntro(false);
+          lockMatchCosmeticsForNewMatch();
+          resetGame('campaign');
+          anyMenuOverlayOpenRef.current = false;
+          sound.stopChristmasMusicBox();
+          disposeSharedPreviewRenderer();
+          disposeWeaponSnapshotRenderer();
+          christmasFrostFlash01 = 0;
+          mobileShadowFrameToggle = 0;
+          if (renderer.shadowMap.enabled) {
+            renderer.shadowMap.needsUpdate = true;
+          }
+          screenStateRef.current = 'playing';
+          document.body.dataset.state = 'playing';
+          setScreenState('playing');
+          syncChristmasMapDecor(false, true);
+          syncChristmasFrostLens();
+          ensureRendererReadyAndPaintFrame();
+          wakeRenderLoop(false);
+          if (document.activeElement instanceof HTMLElement) {
+            document.activeElement.blur();
+          }
+        } catch (err) {
+          console.error('[Bodycam] Failed to start quick tutorial:', err);
+          const msg = err instanceof Error ? err.message : String(err);
+          setRenderRuntimeError(`خطا در شروع آموزش (${msg.slice(0, 120)})`);
         }
       },
       skipQuickTutorial: (startNormalMatch = true) => {
@@ -10144,6 +10222,7 @@ export default function App() {
           setShowLayoutEditor(false);
           setShowSkinsModal(false);
           setShowSpinModal(false);
+          setShowOgIntro(false);
           clearMatchCosmeticsLock();
           screenStateRef.current = 'title';
           document.body.dataset.state = 'title';
@@ -10153,6 +10232,8 @@ export default function App() {
         }
       },
       resumeSession: () => {
+        setRenderRuntimeError(null);
+        consecutiveRenderErrors = 0;
         sound.unlock();
         sound.stopChristmasMusicBox();
         disposeSharedPreviewRenderer();
@@ -10164,8 +10245,13 @@ export default function App() {
         setShowLayoutEditor(false);
         setShowSkinsModal(false);
         setShowSpinModal(false);
+        setShowOgIntro(false);
         setDeferredSkinNoticeFa(null);
         anyMenuOverlayOpenRef.current = false;
+        mobileShadowFrameToggle = 0;
+        if (renderer.shadowMap.enabled) {
+          renderer.shadowMap.needsUpdate = true;
+        }
         screenStateRef.current = 'playing';
         document.body.dataset.state = 'playing';
         setScreenState('playing');
@@ -10194,6 +10280,7 @@ export default function App() {
         setShowSettingsModal(true);
       },
       returnToTitle: () => {
+        setRenderRuntimeError(null);
         Object.keys(keys).forEach((k) => (keys[k] = false));
         resetTouchInputState();
         window.clearTimeout(autoReloadTimer);
@@ -10230,6 +10317,7 @@ export default function App() {
         setShowLayoutEditor(false);
         setShowSkinsModal(false);
         setShowSpinModal(false);
+        setShowOgIntro(false);
         clearMatchCosmeticsLock();
         screenStateRef.current = 'title';
         document.body.dataset.state = 'title';
@@ -10821,25 +10909,71 @@ export default function App() {
 
     function renderScene() {
       if (webglContextLost) return;
+      const gl = renderer.getContext();
+      if (!gl || gl.isContextLost()) {
+        webglContextLost = true;
+        return;
+      }
+
+      // Guard against any NaN/Infinity camera state turning the entire viewport black
+      if (!Number.isFinite(player.yaw)) player.yaw = 0;
+      if (!Number.isFinite(player.pitch)) player.pitch = 0;
+      if (!Number.isFinite(camera.fov) || camera.fov < 10 || camera.fov > 130) {
+        camera.fov = baseFov;
+        camera.updateProjectionMatrix();
+      }
+      if (
+        !Number.isFinite(camera.position.x) ||
+        !Number.isFinite(camera.position.y) ||
+        !Number.isFinite(camera.position.z)
+      ) {
+        camera.position.set(0, PLAYER_STAND_EYE_HEIGHT, 20);
+      }
+
+      renderer.autoClear = true;
       if (isMobileDevice && renderer.shadowMap.enabled && !renderer.shadowMap.autoUpdate) {
         mobileShadowFrameToggle = (mobileShadowFrameToggle + 1) & 1;
         if (mobileShadowFrameToggle === 0) {
           renderer.shadowMap.needsUpdate = true;
         }
       }
-      if (gfx.bodycamFx && renderTarget && !isSoftwareGl) {
-        renderer.setRenderTarget(renderTarget);
-        renderer.render(scene, camera);
-        lastSceneDrawCalls = renderer.info.render.calls + 1;
-        lastSceneTriangles = renderer.info.render.triangles + 2;
-        renderer.setRenderTarget(null);
-        renderer.render(postScene, postCam);
-      } else {
-        renderer.setRenderTarget(null);
-        renderer.render(scene, camera);
-        lastSceneDrawCalls = renderer.info.render.calls;
-        lastSceneTriangles = renderer.info.render.triangles;
+
+      if (gfx.bodycamFx && renderTarget && !isSoftwareGl && !postFxFallbackToDirect) {
+        try {
+          renderer.setRenderTarget(renderTarget);
+          if (!postFxFramebufferChecked) {
+            postFxFramebufferChecked = true;
+            const fbStatus = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+            if (fbStatus !== gl.FRAMEBUFFER_COMPLETE) {
+              throw new Error(`Incomplete bodycam FBO status: 0x${fbStatus.toString(16)}`);
+            }
+          }
+          renderer.render(scene, camera);
+          lastSceneDrawCalls = renderer.info.render.calls + 1;
+          lastSceneTriangles = renderer.info.render.triangles + 2;
+          renderer.setRenderTarget(null);
+          renderer.render(postScene, postCam);
+          return;
+        } catch (err) {
+          console.warn('[Bodycam] Post-FX FBO render failed; falling back to direct render:', err);
+          postFxFallbackToDirect = true;
+          try {
+            renderer.setRenderTarget(null);
+          } catch {
+            // ignore
+          }
+          if (renderTarget) {
+            renderTarget.dispose();
+            renderTarget = null;
+            postUniforms.tDiffuse.value = null;
+          }
+        }
       }
+
+      renderer.setRenderTarget(null);
+      renderer.render(scene, camera);
+      lastSceneDrawCalls = renderer.info.render.calls;
+      lastSceneTriangles = renderer.info.render.triangles;
     }
 
     /**
@@ -10849,6 +10983,11 @@ export default function App() {
      */
     function ensureRendererReadyAndPaintFrame() {
       if (webglContextLost) return;
+      const gl = renderer.getContext();
+      if (!gl || gl.isContextLost()) {
+        webglContextLost = true;
+        return;
+      }
       const domEl = renderer.domElement;
       if (domEl) {
         domEl.style.display = 'block';
@@ -10858,11 +10997,16 @@ export default function App() {
       const w = Math.max(1, window.innerWidth || domEl?.clientWidth || 1280);
       const h = Math.max(1, window.innerHeight || domEl?.clientHeight || 720);
       const aspect = w / h;
-      if (Math.abs(camera.aspect - aspect) > 0.0005) {
+      if (!Number.isFinite(camera.aspect) || Math.abs(camera.aspect - aspect) > 0.0005) {
         camera.aspect = aspect;
         camera.updateProjectionMatrix();
       }
-      if (!domEl || domEl.width === 0 || domEl.height === 0) {
+      const needsTargetRebuild =
+        !domEl ||
+        domEl.width === 0 ||
+        domEl.height === 0 ||
+        (gfx.bodycamFx && !isSoftwareGl && !postFxFallbackToDirect && !renderTarget);
+      if (needsTargetRebuild) {
         rebuildRenderTarget();
       }
       if (screenStateRef.current === 'playing') {
@@ -10870,8 +11014,8 @@ export default function App() {
       }
       try {
         renderScene();
-      } catch {
-        // Ignore transient WebGL context-lost frame errors; contextrestored will repaint
+      } catch (err) {
+        console.error('[Bodycam] Immediate paint frame failed:', err);
       }
     }
 
@@ -10938,6 +11082,23 @@ export default function App() {
       }
     }
 
+    function animateSafe(now: number) {
+      try {
+        animate(now);
+        consecutiveRenderErrors = 0;
+      } catch (err) {
+        consecutiveRenderErrors++;
+        console.error('[Bodycam] Render loop frame error:', err);
+        if (consecutiveRenderErrors >= 5) {
+          mainLoopRunning = false;
+          const msg = err instanceof Error ? err.message : String(err);
+          setRenderRuntimeError(`خطای موتور گرافیکی (${msg.slice(0, 120)})`);
+          return;
+        }
+        scheduleNextFrame();
+      }
+    }
+
     function scheduleNextFrame() {
       if (isPageHidden) {
         mainLoopRunning = false;
@@ -10945,9 +11106,9 @@ export default function App() {
       }
       mainLoopRunning = true;
       if (isSoftwareGl) {
-        afterDraw(animate);
+        afterDraw(animateSafe);
       } else {
-        frameId = requestAnimationFrame(animate);
+        frameId = requestAnimationFrame(animateSafe);
       }
     }
 
@@ -12858,9 +13019,20 @@ export default function App() {
       cancelAnimationFrame(frameId);
       clearTimeout(frameId);
       mainLoopRunning = false;
+      window.clearTimeout(contextLostBannerTimer);
+      contextLostBannerTimer = window.setTimeout(() => {
+        if (webglContextLost) {
+          setRenderRuntimeError('ارتباط گرافیکی (WebGL) دستگاه موقتاً قطع شد. برای بازیابی، صفحه را بازنشانی کنید.');
+        }
+      }, 1800);
     };
     const onWebGlContextRestored = () => {
+      window.clearTimeout(contextLostBannerTimer);
       webglContextLost = false;
+      postFxFallbackToDirect = false;
+      postFxFramebufferChecked = false;
+      consecutiveRenderErrors = 0;
+      setRenderRuntimeError(null);
       initSceneEnvironment();
       markAllSharedProceduralTexturesForReupload();
       rebuildRenderTarget();
@@ -12916,6 +13088,7 @@ export default function App() {
 
     return () => {
       sound.stopChristmasMusicBox();
+      window.clearTimeout(contextLostBannerTimer);
       window.clearTimeout(christmasFrostFlashTimer);
       window.clearTimeout(hitmarkerTimeout);
       window.clearTimeout(alertTimeout);
@@ -13055,7 +13228,6 @@ export default function App() {
       postQuadGeo.dispose();
       postMat.dispose();
       envRT?.dispose();
-      fastEnvTex?.dispose();
       disposeSharedProceduralTextures();
       if (renderTarget) renderTarget.dispose();
       renderer.dispose();
@@ -13849,6 +14021,46 @@ export default function App() {
                 <div className="boot-loading-pct">{bootProgress.pct}%</div>
               </>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Compact Runtime WebGL / Match-Entry Recovery Overlay (only shown on fatal error or lost context) */}
+      {bootProgress.ready && renderRuntimeError && (
+        <div
+          className="boot-loading-overlay"
+          data-testid="render-runtime-error-overlay"
+          dir="rtl"
+          role="alert"
+        >
+          <div className="boot-loading-card">
+            <div className="boot-loading-title">
+              BODY<span>CAM</span> VANGUARD
+            </div>
+            <div className="mt-3 flex flex-col gap-3">
+              <div className="rounded-lg border border-rose-500/40 bg-rose-950/40 px-3 py-2 text-xs leading-relaxed text-rose-200">
+                {renderRuntimeError}
+              </div>
+              <div className="flex flex-wrap justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRenderRuntimeError(null);
+                    engineApiRef.current?.returnToTitle();
+                  }}
+                  className="rounded-lg border border-slate-600 bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-100 transition hover:bg-slate-700 cursor-pointer"
+                >
+                  بازگشت به منو
+                </button>
+                <button
+                  type="button"
+                  onClick={() => window.location.reload()}
+                  className="rounded-lg bg-amber-500 px-3 py-2 text-xs font-bold text-slate-950 transition hover:bg-amber-400 cursor-pointer"
+                >
+                  بازنشانی صفحه
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}
