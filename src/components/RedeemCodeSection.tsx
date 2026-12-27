@@ -1,4 +1,5 @@
 import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   COSMETIC_ITEM_BY_ID,
   CosmeticsState,
@@ -8,6 +9,8 @@ import {
   LEGENDARY_SNIPER_ID,
   MYTHIC_M249_ID,
   MYTHIC_SHOTGUN_ID,
+  SECRET_CHARACTER_LABEL_FA,
+  loadCosmeticsState,
 } from '../game/cosmetics';
 import {
   ALLOWED_REDEEM_REWARD_IDS,
@@ -46,10 +49,20 @@ const NovaDragonRpgPreview3D = lazy(() =>
   import('./NovaDragonRpgPreview3D').then((m) => ({ default: m.NovaDragonRpgPreview3D }))
 );
 
+const SecretCharacterPreview3D = lazy(() =>
+  import('./SecretCharacterPreview3D').then((m) => ({ default: m.SecretCharacterPreview3D }))
+);
+
+export const SECRET_CHARACTER_ACTION_EVENT = 'bodycam:secret-character-action';
+
 interface RedeemCodeSectionProps {
   ownedIds: string[];
   equipped: CosmeticsState['equipped'];
   reducedMotion: boolean;
+  secretCharacterUnlocked?: boolean;
+  secretCharacterEquipped?: boolean;
+  onUnlockSecretCharacter?: () => void;
+  onSetSecretCharacterEquipped?: (equipped: boolean) => void;
   onUnlockReward: (rewardId: RedeemRewardId) => void;
   onEquipReward: (rewardId: RedeemRewardId) => void;
   onPlayRevealSound: (rarity?: 'legendary' | 'mythic') => void;
@@ -82,6 +95,10 @@ export const RedeemCodeSection: React.FC<RedeemCodeSectionProps> = ({
   ownedIds,
   equipped,
   reducedMotion,
+  secretCharacterUnlocked,
+  secretCharacterEquipped,
+  onUnlockSecretCharacter,
+  onSetSecretCharacterEquipped,
   onUnlockReward,
   onEquipReward,
   onPlayRevealSound,
@@ -115,7 +132,42 @@ export const RedeemCodeSection: React.FC<RedeemCodeSectionProps> = ({
     Math.ceil(getRedeemLockoutRemainingMs(loadRedeemLockoutState()) / 1000)
   );
   const [revealedRewardId, setRevealedRewardId] = useState<RedeemRewardId | null>(null);
+  const [showSecretCharReveal, setShowSecretCharReveal] = useState(false);
+  const [localSecretState, setLocalSecretState] = useState<{ unlocked: boolean; equipped: boolean }>(() => {
+    const saved = loadCosmeticsState();
+    return {
+      unlocked: saved.secretCharacterUnlocked === true,
+      equipped: saved.secretCharacterUnlocked === true && saved.secretCharacterEquipped === true,
+    };
+  });
   const mountedRef = useRef(true);
+
+  const isSecretUnlocked =
+    secretCharacterUnlocked !== undefined ? secretCharacterUnlocked : localSecretState.unlocked;
+  const isSecretEquipped =
+    secretCharacterEquipped !== undefined ? secretCharacterEquipped : localSecretState.equipped;
+
+  const triggerUnlockSecretCharacter = () => {
+    setLocalSecretState((prev) => ({ ...prev, unlocked: true }));
+    if (onUnlockSecretCharacter) {
+      onUnlockSecretCharacter();
+    } else if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent(SECRET_CHARACTER_ACTION_EVENT, { detail: { type: 'unlock' } }));
+    }
+  };
+
+  const triggerSetSecretCharacterEquipped = (nextEquipped: boolean) => {
+    setLocalSecretState((prev) => ({ ...prev, unlocked: true, equipped: nextEquipped }));
+    if (onSetSecretCharacterEquipped) {
+      onSetSecretCharacterEquipped(nextEquipped);
+    } else if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent(SECRET_CHARACTER_ACTION_EVENT, {
+          detail: { type: 'equip', equipped: nextEquipped },
+        })
+      );
+    }
+  };
 
   useEffect(() => {
     mountedRef.current = true;
@@ -195,6 +247,26 @@ export const RedeemCodeSection: React.FC<RedeemCodeSectionProps> = ({
     if (!mountedRef.current) return;
 
     setSubmitting(false);
+
+    if (result.status === 'secret_character') {
+      // Never persist or retain the entered code
+      setCodeInput('');
+      const cleared = createInitialRedeemLockoutState();
+      saveRedeemLockoutState(cleared);
+      setLockoutState(cleared);
+      setRemainingSec(0);
+
+      if (isSecretUnlocked) {
+        setFeedback({ tone: 'info', text: 'این کد قبلاً فعال شده است' });
+        return;
+      }
+
+      triggerUnlockSecretCharacter();
+      onPlayRevealSound('legendary');
+      setFeedback({ tone: 'success', text: 'کاراکتر جدید باز شد!' });
+      setShowSecretCharReveal(true);
+      return;
+    }
 
     if (result.status === 'ok') {
       // Never persist or retain the entered code
@@ -296,7 +368,141 @@ export const RedeemCodeSection: React.FC<RedeemCodeSectionProps> = ({
             {feedback.text}
           </div>
         ) : null}
+
+        {isSecretUnlocked && (
+          <div
+            data-testid="secret-character-selector-card"
+            style={{
+              marginTop: '10px',
+              padding: '10px 12px',
+              borderRadius: '10px',
+              border: isSecretEquipped
+                ? '1px solid rgba(45, 212, 191, 0.55)'
+                : '1px solid rgba(148, 163, 184, 0.25)',
+              background: isSecretEquipped
+                ? 'rgba(13, 148, 136, 0.14)'
+                : 'rgba(15, 23, 42, 0.55)',
+              display: 'flex',
+              flexWrap: 'wrap',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '8px',
+            }}
+          >
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+              <span style={{ fontSize: '12px', fontWeight: 700, color: '#f1f5f9' }}>
+                {SECRET_CHARACTER_LABEL_FA}
+              </span>
+              <span style={{ fontSize: '10px', color: '#94a3b8' }}>
+                {isSecretEquipped
+                  ? 'فعال برای منوی اصلی و حالت آفلاین/تمرین'
+                  : 'کاراکتر پیش‌فرض فعال است (فقط منو و آفلاین/تمرین)'}
+              </span>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <button
+                type="button"
+                data-testid="btn-secret-char-preview"
+                onClick={() => setShowSecretCharReveal(true)}
+                style={{
+                  padding: '5px 10px',
+                  borderRadius: '8px',
+                  border: '1px solid rgba(148, 163, 184, 0.35)',
+                  background: 'rgba(30, 41, 59, 0.85)',
+                  color: '#e2e8f0',
+                  fontSize: '11px',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                پیش‌نمایش
+              </button>
+              <button
+                type="button"
+                data-testid="btn-secret-char-toggle-equip"
+                onClick={() => triggerSetSecretCharacterEquipped(!isSecretEquipped)}
+                style={{
+                  padding: '5px 11px',
+                  borderRadius: '8px',
+                  border: isSecretEquipped
+                    ? '1px solid rgba(248, 113, 113, 0.45)'
+                    : '1px solid rgba(45, 212, 191, 0.55)',
+                  background: isSecretEquipped
+                    ? 'rgba(127, 29, 29, 0.55)'
+                    : 'rgba(15, 118, 110, 0.85)',
+                  color: '#f8fafc',
+                  fontSize: '11px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                {isSecretEquipped ? 'بازگشت به پیش‌فرض' : 'انتخاب کاراکتر'}
+              </button>
+            </div>
+          </div>
+        )}
       </section>
+
+      {showSecretCharReveal &&
+        isSecretUnlocked &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="redeem-reveal-backdrop"
+            role="dialog"
+            aria-modal="true"
+            aria-label={SECRET_CHARACTER_LABEL_FA}
+            data-testid="secret-character-reveal-overlay"
+            dir="rtl"
+            style={{ zIndex: 9999 }}
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setShowSecretCharReveal(false);
+            }}
+          >
+            <div
+              className="redeem-reveal-card theme-void"
+              style={{ maxHeight: '92dvh', overflowY: 'auto', padding: '14px 16px' }}
+            >
+              <div className="redeem-reveal-kicker is-void" dir="ltr">
+                ◈ SECRET CHARACTER ◈
+              </div>
+              <h3 className="redeem-reveal-title">{SECRET_CHARACTER_LABEL_FA}</h3>
+              <div className="redeem-reveal-sub">
+                فقط برای نمایش منوی اصلی و حالت آفلاین / تمرین
+              </div>
+              <div className="redeem-reveal-3d-wrap">
+                <Suspense
+                  fallback={
+                    <div className="redeem-3d-loading">در حال بارگذاری نمایش سه‌بعدی...</div>
+                  }
+                >
+                  <SecretCharacterPreview3D compact reducedMotion={reducedMotion} />
+                </Suspense>
+              </div>
+              <div className="redeem-reveal-actions">
+                <button
+                  type="button"
+                  className="spin-equip-btn primary"
+                  data-testid="btn-secret-char-modal-equip"
+                  onClick={() => {
+                    triggerSetSecretCharacterEquipped(!isSecretEquipped);
+                  }}
+                >
+                  {isSecretEquipped ? 'بازگشت به پیش‌فرض' : 'انتخاب کاراکتر'}
+                </button>
+                <button
+                  type="button"
+                  className="spin-close-reveal-btn"
+                  data-testid="btn-secret-char-modal-close"
+                  onClick={() => setShowSecretCharReveal(false)}
+                >
+                  ادامه
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
 
       {revealedRewardId && (
         <div

@@ -286,6 +286,7 @@ import {
   MYTHIC_M249_ID,
   MYTHIC_SHOTGUN_ID,
   OnlineSyncedCosmetics,
+  SECRET_CHARACTER_LABEL_FA,
   SpinOutcome,
   awardFreeSpins,
   awardMatchWinSpin,
@@ -310,9 +311,15 @@ import {
   resolveRemoteWeaponSkinAccentHex,
   resolveTempestRainbowColorInt,
   saveCosmeticsState,
+  setSecretCharacterEquipped,
   toOnlineSyncedCosmetics,
   unlockCosmeticItem,
+  unlockSecretCharacter,
 } from './game/cosmetics';
+import {
+  loadSecretCharacterModel,
+  type LoadedSecretCharacter,
+} from './game/secretCharacter3d';
 import {
   MYTHIC_M249_EMOTE_ID,
   MYTHIC_M249_PERKS,
@@ -394,6 +401,10 @@ import { lazyWithPreload } from './utils/lazyWithPreload';
 const RedeemCodeSection = lazyWithPreload(() =>
   import('./components/RedeemCodeSection').then((m) => ({ default: m.RedeemCodeSection }))
 );
+const SecretCharacterPreview3D = React.lazy(() =>
+  import('./components/SecretCharacterPreview3D').then((m) => ({ default: m.SecretCharacterPreview3D }))
+);
+const SECRET_CHARACTER_ACTION_EVENT = 'bodycam:secret-character-action';
 import { VoidSniperScope } from './components/VoidSniperScope';
 import { FrostbiteSniperScope } from './components/FrostbiteSniperScope';
 import { EclipseShotgunSight } from './components/EclipseShotgunSight';
@@ -564,6 +575,7 @@ interface EngineApi {
   returnToTitle: () => void;
   wakeRenderLoop: (repaintBackdrop?: boolean) => void;
   haltRenderLoop: () => void;
+  syncOfflineSecretCharacter: () => void;
   selectWeapon: (idx: number) => void;
   cycleNextWeapon: () => void;
   setLoadout: (nextLoadout: WeaponId[]) => void;
@@ -684,6 +696,7 @@ export default function App() {
   const [showSpinModal, setShowSpinModal] = useState(false);
   const [spinInitialBannerId, setSpinInitialBannerId] = useState<SpinBannerId | undefined>(undefined);
   const [showSkinsModal, setShowSkinsModal] = useState(false);
+  const [showClassicSecretCharModal, setShowClassicSecretCharModal] = useState(false);
   const [cosmeticsState, setCosmeticsState] = useState<CosmeticsState>(() => loadCosmeticsState());
   const cosmeticsStateRef = useRef<CosmeticsState>(cosmeticsState);
   const [infernoEdgeFlash, setInfernoEdgeFlash] = useState<'none' | 'normal' | 'headshot'>('none');
@@ -1993,6 +2006,36 @@ export default function App() {
                 : 'ak47_skin';
     handleEquipCosmetic(category, rewardId);
   }, [handleEquipCosmetic]);
+
+  const handleUnlockSecretCharacter = useCallback(() => {
+    const res = unlockSecretCharacter(cosmeticsStateRef.current);
+    if (!res.unlocked) return;
+    cosmeticsStateRef.current = res.state;
+    saveCosmeticsState(res.state);
+    setCosmeticsState(res.state);
+  }, []);
+
+  const handleSetSecretCharacterEquipped = useCallback((equipped: boolean) => {
+    const next = setSecretCharacterEquipped(cosmeticsStateRef.current, equipped);
+    cosmeticsStateRef.current = next;
+    saveCosmeticsState(next);
+    setCosmeticsState(next);
+    engineApiRef.current?.syncOfflineSecretCharacter();
+  }, []);
+
+  useEffect(() => {
+    const onSecretAction = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ type?: string; equipped?: boolean }>).detail;
+      if (!detail || typeof detail !== 'object') return;
+      if (detail.type === 'unlock') {
+        handleUnlockSecretCharacter();
+      } else if (detail.type === 'equip') {
+        handleSetSecretCharacterEquipped(Boolean(detail.equipped));
+      }
+    };
+    window.addEventListener(SECRET_CHARACTER_ACTION_EVENT, onSecretAction);
+    return () => window.removeEventListener(SECRET_CHARACTER_ACTION_EVENT, onSecretAction);
+  }, [handleUnlockSecretCharacter, handleSetSecretCharacterEquipped]);
 
   const openModalUrgent = useCallback((modalKey: string, openFn: () => void) => {
     markModalOpenStart(modalKey);
@@ -10095,6 +10138,85 @@ export default function App() {
       setDeferredSkinNoticeFa(null);
     };
 
+    // Strictly Offline/Practice cosmetic character (never loaded before unlock+equip, never active in online rooms)
+    let secretCharOfflineInstance: LoadedSecretCharacter | null = null;
+    let secretCharAbortCtrl: AbortController | null = null;
+    let secretCharLoading = false;
+
+    function disposeOfflineSecretCharacter() {
+      if (secretCharAbortCtrl) {
+        secretCharAbortCtrl.abort();
+        secretCharAbortCtrl = null;
+      }
+      secretCharLoading = false;
+      if (secretCharOfflineInstance) {
+        scene.remove(secretCharOfflineInstance.root);
+        secretCharOfflineInstance.dispose();
+        secretCharOfflineInstance = null;
+      }
+    }
+
+    function positionOfflineSecretCharacter(target: THREE.Object3D) {
+      const fwdX = -Math.sin(player.yaw);
+      const fwdZ = -Math.cos(player.yaw);
+      const leftX = -Math.cos(player.yaw);
+      const leftZ = Math.sin(player.yaw);
+      const px = player.pos.x + fwdX * 3.1 + leftX * 1.35;
+      const pz = player.pos.z + fwdZ * 3.1 + leftZ * 1.35;
+      target.position.set(px, 0, pz);
+      target.rotation.set(0, Math.atan2(player.pos.x - px, player.pos.z - pz), 0);
+    }
+
+    function syncOfflineSecretCharacter() {
+      const shouldShow =
+        screenStateRef.current === 'playing' &&
+        !peerManager.getRoom() &&
+        !isOgModeRef.current &&
+        cosmeticsStateRef.current.secretCharacterUnlocked === true &&
+        cosmeticsStateRef.current.secretCharacterEquipped === true;
+
+      if (!shouldShow) {
+        disposeOfflineSecretCharacter();
+        return;
+      }
+
+      if (secretCharOfflineInstance) {
+        positionOfflineSecretCharacter(secretCharOfflineInstance.root);
+        secretCharOfflineInstance.root.visible = true;
+        return;
+      }
+
+      if (secretCharLoading) return;
+      secretCharLoading = true;
+      const ctrl = new AbortController();
+      secretCharAbortCtrl = ctrl;
+
+      void loadSecretCharacterModel({
+        targetHeight: 1.72,
+        maxAnisotropy: maxAniso,
+        signal: ctrl.signal,
+      }).then((loaded) => {
+        if (secretCharAbortCtrl === ctrl) {
+          secretCharAbortCtrl = null;
+        }
+        secretCharLoading = false;
+        const stillValid =
+          !ctrl.signal.aborted &&
+          screenStateRef.current === 'playing' &&
+          !peerManager.getRoom() &&
+          !isOgModeRef.current &&
+          cosmeticsStateRef.current.secretCharacterUnlocked === true &&
+          cosmeticsStateRef.current.secretCharacterEquipped === true;
+        if (!loaded || !stillValid) {
+          loaded?.dispose();
+          return;
+        }
+        secretCharOfflineInstance = loaded;
+        positionOfflineSecretCharacter(loaded.root);
+        scene.add(loaded.root);
+      });
+    }
+
     // Expose Engine API to React UI
     engineApiRef.current = {
       startSession: (mode: GamePlayMode, customTraining?: TrainingConfig) => {
@@ -10128,6 +10250,7 @@ export default function App() {
           setShowSkinsModal(false);
           setShowSpinModal(false);
           setShowOgIntro(false);
+          setShowClassicSecretCharModal(false);
           lockMatchCosmeticsForNewMatch();
           resetGame(mode, customTraining);
           anyMenuOverlayOpenRef.current = false;
@@ -10144,6 +10267,7 @@ export default function App() {
           setScreenState('playing');
           syncChristmasMapDecor(false, true);
           syncChristmasFrostLens();
+          syncOfflineSecretCharacter();
           ensureRendererReadyAndPaintFrame();
           wakeRenderLoop(false);
           if (mode === 'campaign' && peerManager.getRole() === 'host' && activeRoomAtStart) {
@@ -10182,6 +10306,7 @@ export default function App() {
           setShowSkinsModal(false);
           setShowSpinModal(false);
           setShowOgIntro(false);
+          setShowClassicSecretCharModal(false);
           lockMatchCosmeticsForNewMatch();
           resetGame('campaign');
           anyMenuOverlayOpenRef.current = false;
@@ -10198,6 +10323,7 @@ export default function App() {
           setScreenState('playing');
           syncChristmasMapDecor(false, true);
           syncChristmasFrostLens();
+          syncOfflineSecretCharacter();
           ensureRendererReadyAndPaintFrame();
           wakeRenderLoop(false);
           if (document.activeElement instanceof HTMLElement) {
@@ -10223,11 +10349,13 @@ export default function App() {
           setShowSkinsModal(false);
           setShowSpinModal(false);
           setShowOgIntro(false);
+          setShowClassicSecretCharModal(false);
           clearMatchCosmeticsLock();
           screenStateRef.current = 'title';
           document.body.dataset.state = 'title';
           setScreenState('title');
           syncChristmasMapDecor(false);
+          disposeOfflineSecretCharacter();
           wakeRenderLoop(true);
         }
       },
@@ -10246,6 +10374,7 @@ export default function App() {
         setShowSkinsModal(false);
         setShowSpinModal(false);
         setShowOgIntro(false);
+        setShowClassicSecretCharModal(false);
         setDeferredSkinNoticeFa(null);
         anyMenuOverlayOpenRef.current = false;
         mobileShadowFrameToggle = 0;
@@ -10255,6 +10384,7 @@ export default function App() {
         screenStateRef.current = 'playing';
         document.body.dataset.state = 'playing';
         setScreenState('playing');
+        syncOfflineSecretCharacter();
         ensureRendererReadyAndPaintFrame();
         wakeRenderLoop(false);
       },
@@ -10318,7 +10448,9 @@ export default function App() {
         setShowSkinsModal(false);
         setShowSpinModal(false);
         setShowOgIntro(false);
+        setShowClassicSecretCharModal(false);
         clearMatchCosmeticsLock();
+        disposeOfflineSecretCharacter();
         screenStateRef.current = 'title';
         document.body.dataset.state = 'title';
         setScreenState('title');
@@ -10339,6 +10471,9 @@ export default function App() {
         clearTimeout(frameId);
         mainLoopRunning = false;
         publishPausedPerfSnapshot();
+      },
+      syncOfflineSecretCharacter: () => {
+        syncOfflineSecretCharacter();
       },
       selectWeapon: (idx: number) => {
         sound.unlock();
@@ -12992,6 +13127,14 @@ export default function App() {
         drawRadar();
       }
 
+      if (secretCharOfflineInstance) {
+        if (peerManager.getRoom()) {
+          disposeOfflineSecretCharacter();
+        } else {
+          secretCharOfflineInstance.update(dt);
+        }
+      }
+
       renderScene();
       scheduleNextFrame();
     }
@@ -13123,6 +13266,7 @@ export default function App() {
       adPendingLoads.clear();
       scene.remove(adBillboardGroup);
       disposeChristmasMapDecor();
+      disposeOfflineSecretCharacter();
       christmasGameplayFx.dispose();
       clearArenaMap();
       enemies.forEach((e) => disposeEnemyBot(e));
@@ -13831,6 +13975,12 @@ export default function App() {
         case 'EQUIP_REDEEM_REWARD':
           handleEquipRewardFromRedeem(action.rewardId);
           break;
+        case 'UNLOCK_SECRET_CHARACTER':
+          handleUnlockSecretCharacter();
+          break;
+        case 'SET_SECRET_CHARACTER_EQUIPPED':
+          handleSetSecretCharacterEquipped(action.equipped);
+          break;
         case 'CLAIM_DAILY_MISSION': {
           const res = claimDailyMissionReward(dailyMissionsStateRef.current, action.missionId);
           dailyMissionsStateRef.current = res.state;
@@ -13967,6 +14117,8 @@ export default function App() {
       handleResetAllSettings,
       handleUnlockRewardFromRedeem,
       handleEquipRewardFromRedeem,
+      handleUnlockSecretCharacter,
+      handleSetSecretCharacterEquipped,
       handleEquipCosmetic,
       handleUiFeedback,
     ]
@@ -16064,6 +16216,28 @@ export default function App() {
                   <span>اسکین‌ها</span>
                 </button>
               )}
+              {!isOgMode && cosmeticsState.secretCharacterUnlocked === true && (
+                <button
+                  id="btn-open-secret-char-menu"
+                  data-testid="btn-open-secret-char-menu"
+                  type="button"
+                  className="title-skins-btn"
+                  dir="rtl"
+                  onClick={() => setShowClassicSecretCharModal(true)}
+                >
+                  <span
+                    aria-hidden="true"
+                    style={{
+                      width: '7px',
+                      height: '7px',
+                      borderRadius: '999px',
+                      background: cosmeticsState.secretCharacterEquipped ? '#2dd4bf' : '#94a3b8',
+                      display: 'inline-block',
+                    }}
+                  />
+                  <span>{SECRET_CHARACTER_LABEL_FA}</span>
+                </button>
+              )}
               <button
                 id="btn-start-settings"
                 type="button"
@@ -17700,6 +17874,10 @@ export default function App() {
                 ownedIds={cosmeticsState.ownedIds}
                 equipped={cosmeticsState.equipped}
                 reducedMotion={reducedMotion}
+                secretCharacterUnlocked={Boolean(cosmeticsState.secretCharacterUnlocked)}
+                secretCharacterEquipped={Boolean(cosmeticsState.secretCharacterEquipped)}
+                onUnlockSecretCharacter={handleUnlockSecretCharacter}
+                onSetSecretCharacterEquipped={handleSetSecretCharacterEquipped}
                 onUnlockReward={handleUnlockRewardFromRedeem}
                 onEquipReward={handleEquipRewardFromRedeem}
                 onPlayRevealSound={(rarity) => engineApiRef.current?.playSpinReveal(rarity || 'legendary')}
@@ -18013,6 +18191,62 @@ export default function App() {
           onClose={() => setShowOgIntro(false)}
         />
       )}
+
+      {showClassicSecretCharModal &&
+        !isOgMode &&
+        screenState === 'title' &&
+        cosmeticsState.secretCharacterUnlocked === true && (
+          <div
+            className="redeem-reveal-backdrop"
+            role="dialog"
+            aria-modal="true"
+            aria-label={SECRET_CHARACTER_LABEL_FA}
+            data-testid="classic-secret-character-modal"
+            dir="rtl"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setShowClassicSecretCharModal(false);
+            }}
+          >
+            <div className="redeem-reveal-card theme-void">
+              <div className="redeem-reveal-kicker is-void" dir="ltr">
+                ◈ SECRET CHARACTER ◈
+              </div>
+              <h3 className="redeem-reveal-title">{SECRET_CHARACTER_LABEL_FA}</h3>
+              <div className="redeem-reveal-sub">
+                فقط برای نمایش منوی اصلی و حالت آفلاین / تمرین
+              </div>
+              <div className="redeem-reveal-3d-wrap">
+                <Suspense
+                  fallback={
+                    <div className="redeem-3d-loading">در حال بارگذاری نمایش سه‌بعدی...</div>
+                  }
+                >
+                  <SecretCharacterPreview3D compact reducedMotion={reducedMotion} />
+                </Suspense>
+              </div>
+              <div className="redeem-reveal-actions">
+                <button
+                  type="button"
+                  className="spin-equip-btn primary"
+                  data-testid="classic-secret-char-toggle-equip"
+                  onClick={() =>
+                    handleSetSecretCharacterEquipped(!cosmeticsState.secretCharacterEquipped)
+                  }
+                >
+                  {cosmeticsState.secretCharacterEquipped ? 'بازگشت به پیش‌فرض' : 'انتخاب کاراکتر'}
+                </button>
+                <button
+                  type="button"
+                  className="spin-close-reveal-btn"
+                  data-testid="classic-secret-char-close"
+                  onClick={() => setShowClassicSecretCharModal(false)}
+                >
+                  بستن
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
       {effectiveUiVersion === 'v3' && uiV3StateSnapshot && (
         <UiV3Provider state={uiV3StateSnapshot} hudSnapshot={null} onAction={handleUiV3Action}>

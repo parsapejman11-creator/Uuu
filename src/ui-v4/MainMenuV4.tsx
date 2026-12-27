@@ -1,10 +1,15 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { MAP_LIST, WEAPON_CATALOG, type MapId, type WeaponId } from '../game/rules';
+import { SECRET_CHARACTER_LABEL_FA } from '../game/cosmetics';
 import { APP_CREATOR } from '../game/version';
 import { useUiV3 } from '../ui-v3/UiV3Context';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 import { ChristmasEventModal } from '../components/ChristmasEventModal';
 import type { ChristmasEventMissionId } from '../game/christmasEvent';
+
+const SecretCharacterPreview3D = lazy(() =>
+  import('../components/SecretCharacterPreview3D').then((m) => ({ default: m.SecretCharacterPreview3D }))
+);
 import {
   consumeSettingsV4InitialTab,
   formatUiV4ShortWeaponName,
@@ -198,15 +203,22 @@ const MainMenuV4Content: React.FC = React.memo(() => {
     };
   }, [state.screenState, isDocumentHidden, menuBackdrops.length, secondaryBgReady]);
 
-  // Ensure manual guide & launch shutter close immediately if leaving the main menu
+  // Ensure manual guide, secret character showcase & launch shutter close immediately if leaving the main menu
   const [launchingAction, setLaunchingAction] = useState<'START_OFFLINE' | 'OPEN_TRAINING' | null>(null);
+  const [showSecretCharShowcase, setShowSecretCharShowcase] = useState(false);
   const launchTimerRef = useRef<number | null>(null);
   const launchResetTimerRef = useRef<number | null>(null);
+
+  const isSecretCharUnlocked =
+    state.cosmeticsState.secretCharacterUnlocked === true && !state.isOgMode;
+  const isSecretCharEquipped =
+    isSecretCharUnlocked && state.cosmeticsState.secretCharacterEquipped === true;
 
   useEffect(() => {
     if (state.screenState !== 'title') {
       setGuideStep(null);
       setLaunchingAction(null);
+      setShowSecretCharShowcase(false);
       if (launchTimerRef.current !== null) {
         window.clearTimeout(launchTimerRef.current);
         launchTimerRef.current = null;
@@ -835,6 +847,33 @@ const MainMenuV4Content: React.FC = React.memo(() => {
                       />
                       <span className="uiv4-botdiff-label">بات: {botDiffMeta.labelFa}</span>
                     </button>
+
+                    {isSecretCharUnlocked && (
+                      <button
+                        type="button"
+                        data-testid="uiv4-btn-secret-character"
+                        className={`uiv4-offmode-chip${isSecretCharEquipped ? ' is-tone-sniper' : ' is-tone-normal'}`}
+                        aria-label={`${SECRET_CHARACTER_LABEL_FA} (${isSecretCharEquipped ? 'فعال' : 'غیرفعال'})`}
+                        title="پیش‌نمایش و انتخاب کاراکتر مخفی (فقط منو و آفلاین/تمرین)"
+                        onClick={() => {
+                          setGuideStep(null);
+                          dispatch({ type: 'FEEDBACK', kind: 'tap' });
+                          setShowSecretCharShowcase(true);
+                        }}
+                      >
+                        <span
+                          aria-hidden="true"
+                          style={{
+                            width: '7px',
+                            height: '7px',
+                            borderRadius: '999px',
+                            background: isSecretCharEquipped ? '#2dd4bf' : '#94a3b8',
+                            display: 'inline-block',
+                          }}
+                        />
+                        <span className="uiv4-offmode-label">{SECRET_CHARACTER_LABEL_FA}</span>
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -1373,6 +1412,67 @@ const MainMenuV4Content: React.FC = React.memo(() => {
           onOpenRedeemDrawer={handleOpenRedeemFromChristmasModal}
           onClose={() => setShowChristmasEventModal(false)}
         />
+      )}
+
+      {/* Secret Character Main Menu 3D Showcase Modal (strictly unlocked via redeem code 1111) */}
+      {isSecretCharUnlocked && showSecretCharShowcase && state.screenState === 'title' && (
+        <div
+          className="redeem-reveal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={SECRET_CHARACTER_LABEL_FA}
+          data-testid="uiv4-secret-character-modal"
+          dir="rtl"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowSecretCharShowcase(false);
+          }}
+        >
+          <div
+            className="redeem-reveal-card theme-void"
+            style={{ maxHeight: '92dvh', overflowY: 'auto', padding: '14px 16px' }}
+          >
+            <div className="redeem-reveal-kicker is-void" dir="ltr">
+              ◈ SECRET CHARACTER ◈
+            </div>
+            <h3 className="redeem-reveal-title">{SECRET_CHARACTER_LABEL_FA}</h3>
+            <div className="redeem-reveal-sub">
+              فقط برای نمایش منوی اصلی و حالت آفلاین / تمرین
+            </div>
+            <div className="redeem-reveal-3d-wrap">
+              <Suspense
+                fallback={
+                  <div className="redeem-3d-loading">در حال بارگذاری نمایش سه‌بعدی...</div>
+                }
+              >
+                <SecretCharacterPreview3D compact reducedMotion={state.reducedMotion} />
+              </Suspense>
+            </div>
+            <div className="redeem-reveal-actions">
+              <button
+                type="button"
+                className="spin-equip-btn primary"
+                data-testid="uiv4-secret-char-toggle-equip"
+                onClick={() => {
+                  dispatch({ type: 'FEEDBACK', kind: 'confirm' });
+                  dispatch({
+                    type: 'SET_SECRET_CHARACTER_EQUIPPED',
+                    equipped: !isSecretCharEquipped,
+                  });
+                }}
+              >
+                {isSecretCharEquipped ? 'بازگشت به پیش‌فرض' : 'انتخاب کاراکتر'}
+              </button>
+              <button
+                type="button"
+                className="spin-close-reveal-btn"
+                data-testid="uiv4-secret-char-close"
+                onClick={() => setShowSecretCharShowcase(false)}
+              >
+                بستن
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Fast GPU-only Bodycam Shutter Launch Transition (unmounted completely on match start) */}

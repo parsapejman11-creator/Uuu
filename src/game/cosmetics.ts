@@ -113,6 +113,10 @@ export interface CosmeticsState {
   lastDailyClaimDate: string | null;
   ownedIds: string[];
   equipped: EquippedCosmetics;
+  /** Secret redeem-only character unlock state (never in spins, never synced online) */
+  secretCharacterUnlocked?: boolean;
+  /** Secret redeem-only character equip state for Main Menu & Offline/Practice only */
+  secretCharacterEquipped?: boolean;
 }
 
 export interface SpinOutcome {
@@ -141,6 +145,8 @@ export const MYTHIC_SHOTGUN_ID = 'spas12_eclipse_breacher';
 export const LEGENDARY_KATANA_ID = 'katana_sakura_moonblade';
 export const LEGENDARY_KATANA_CHRISTMAS_ID = 'katana_frostbite_sovereign';
 export const LEGENDARY_RPG_ID = 'rpg_nova_dragon';
+export const SECRET_CHARACTER_ID = 'secret_char_1111';
+export const SECRET_CHARACTER_LABEL_FA = 'کاراکتر مخفی';
 
 export const RARITY_META: Record<
   CosmeticRarity,
@@ -1687,6 +1693,43 @@ export function unlockCosmeticItem(
   };
 }
 
+export function unlockSecretCharacter(
+  state: CosmeticsState
+): { state: CosmeticsState; alreadyOwned: boolean; unlocked: boolean } {
+  const safeState =
+    state && Array.isArray(state.ownedIds) ? state : validateCosmeticsState(state);
+  if (safeState.secretCharacterUnlocked === true) {
+    return { state: safeState, alreadyOwned: true, unlocked: false };
+  }
+  return {
+    state: {
+      ...safeState,
+      secretCharacterUnlocked: true,
+    },
+    alreadyOwned: false,
+    unlocked: true,
+  };
+}
+
+export function setSecretCharacterEquipped(
+  state: CosmeticsState,
+  equipped: boolean
+): CosmeticsState {
+  const safeState =
+    state && Array.isArray(state.ownedIds) ? state : validateCosmeticsState(state);
+  if (equipped && safeState.secretCharacterUnlocked !== true) {
+    return safeState;
+  }
+  if (!safeState.secretCharacterUnlocked) {
+    return safeState;
+  }
+  return {
+    ...safeState,
+    secretCharacterUnlocked: true,
+    secretCharacterEquipped: Boolean(equipped),
+  };
+}
+
 /**
  * Strict validator for persisted CosmeticsState.
  * Drops unknown IDs, migrates legacy `owned` field if present, enforces category ownership, clamps numeric bounds.
@@ -1757,6 +1800,9 @@ export function validateCosmeticsState(
         : clampInt(rawPityMap[b.id], 0, 0, b.pityThreshold);
   }
 
+  const secretUnlocked = obj.secretCharacterUnlocked === true;
+  const secretEquipped = secretUnlocked && obj.secretCharacterEquipped === true;
+
   return {
     version: COSMETICS_STATE_VERSION,
     spins,
@@ -1770,6 +1816,12 @@ export function validateCosmeticsState(
     lastDailyClaimDate: lastDateRaw,
     ownedIds: Array.from(validOwnedSet),
     equipped,
+    ...(secretUnlocked
+      ? {
+          secretCharacterUnlocked: true,
+          secretCharacterEquipped: secretEquipped,
+        }
+      : {}),
   };
 }
 

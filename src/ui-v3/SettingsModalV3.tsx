@@ -886,6 +886,12 @@ const LoadoutTab: React.FC = React.memo(() => {
               ownedIds={state.cosmeticsState.ownedIds}
               equipped={state.cosmeticsState.equipped}
               reducedMotion={state.reducedMotion}
+              secretCharacterUnlocked={Boolean(state.cosmeticsState.secretCharacterUnlocked)}
+              secretCharacterEquipped={Boolean(state.cosmeticsState.secretCharacterEquipped)}
+              onUnlockSecretCharacter={() => dispatch({ type: 'UNLOCK_SECRET_CHARACTER' })}
+              onSetSecretCharacterEquipped={(equipped) =>
+                dispatch({ type: 'SET_SECRET_CHARACTER_EQUIPPED', equipped })
+              }
               onUnlockReward={(rewardId) => dispatch({ type: 'UNLOCK_REDEEM_REWARD', rewardId })}
               onEquipReward={(rewardId) => dispatch({ type: 'EQUIP_REDEEM_REWARD', rewardId })}
               onPlayRevealSound={(rarity) => dispatch({ type: 'PLAY_REDEEM_SFX', sfx: 'reveal', arg: rarity })}

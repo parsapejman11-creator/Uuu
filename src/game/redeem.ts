@@ -55,6 +55,7 @@ export function parseAllowedRedeemRewardId(raw: unknown): RedeemRewardId | null 
 
 export type RedeemSubmitResult =
   | { status: 'ok'; rewardId: RedeemRewardId }
+  | { status: 'secret_character' }
   | { status: 'invalid' }
   | { status: 'unavailable' };
 
@@ -368,12 +369,28 @@ async function verifyStaticFallback(normalized: string): Promise<RedeemSubmitRes
   return { status: 'invalid' };
 }
 
+// SHA-256 of normalized secret character code (verified locally so static/Cloudflare/offline builds never fail)
+const SECRET_CHARACTER_CODE_DIGEST_HEX =
+  '0ffe1abd1a08215353c233d6e009613e95eec4253832a761af28ff37ac5a150c';
+
+export async function isSecretCharacterRedeemCode(rawCode: string): Promise<boolean> {
+  const normalized = normalizeRedeemCode(rawCode);
+  if (!normalized) return false;
+  const digest = await sha256HexUtf8(normalized);
+  return constantTimeHexEquals(digest, SECRET_CHARACTER_CODE_DIGEST_HEX);
+}
+
 export async function verifyRedeemCodeServer(
   rawCode: string,
   endpoint = REDEEM_ENDPOINT
 ): Promise<RedeemSubmitResult> {
   const normalized = normalizeRedeemCode(rawCode);
   if (!normalized) return { status: 'invalid' };
+
+  const digest = await sha256HexUtf8(normalized);
+  if (constantTimeHexEquals(digest, SECRET_CHARACTER_CODE_DIGEST_HEX)) {
+    return { status: 'secret_character' };
+  }
 
   try {
     const res = await fetch(endpoint, {

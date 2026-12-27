@@ -78,8 +78,8 @@ export default defineConfig(async ({command}) => {
         skipWaiting: true,
         clientsClaim: true,
         globPatterns: ['**/*.{js,css,html,ico,png,svg,webp,woff,woff2}'],
-        globIgnores: ['**/ads/**'],
-        navigateFallbackDenylist: [/^\/api\//, /\/assets\//],
+        globIgnores: ['**/ads/**', '**/models/**'],
+        navigateFallbackDenylist: [/^\/api\//, /\/assets\//, /\/models\//],
         cleanupOutdatedCaches: true,
         maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
         runtimeCaching: [

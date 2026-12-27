@@ -205,6 +205,8 @@ export type UiV3Action =
   | { type: 'RESET_ALL_SETTINGS' }
   | { type: 'UNLOCK_REDEEM_REWARD'; rewardId: RedeemRewardId }
   | { type: 'EQUIP_REDEEM_REWARD'; rewardId: RedeemRewardId }
+  | { type: 'UNLOCK_SECRET_CHARACTER' }
+  | { type: 'SET_SECRET_CHARACTER_EQUIPPED'; equipped: boolean }
   | { type: 'CLAIM_DAILY_MISSION'; missionId: DailyMissionId }
   | { type: 'CLAIM_CHRISTMAS_EVENT_MISSION'; missionId: ChristmasEventMissionId }
   | { type: 'CLAIM_CHRISTMAS_GRAND_REWARD'; adminPreview?: boolean }
