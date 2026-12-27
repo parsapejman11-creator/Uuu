@@ -184,8 +184,10 @@ test('normalizeSecretCharacterMaterials fixes overexposed PBR values, converts M
   const normSkin = skinMesh.material as THREE.MeshStandardMaterial;
   assert.equal(normSkin.metalness, 0);
   assert.ok(normSkin.roughness >= 0.78 && normSkin.roughness <= 0.88);
-  assert.ok(normSkin.envMapIntensity >= 0.25 && normSkin.envMapIntensity <= 0.35);
+  assert.ok(normSkin.envMapIntensity >= 0.15 && normSkin.envMapIntensity <= 0.25);
   assert.equal(normSkin.emissiveIntensity, 0);
+  assert.equal(normSkin.toneMapped, true);
+  assert.ok(normSkin.color.r <= 0.82, `Expected darkened skin albedo <= 0.82, got ${normSkin.color.r}`);
   assert.equal(normSkin.side, THREE.FrontSide);
   assert.equal(tex.colorSpace, THREE.SRGBColorSpace);
 
@@ -201,7 +203,7 @@ test('normalizeSecretCharacterMaterials fixes overexposed PBR values, converts M
   assert.ok(hairMat.alphaTest >= 0.35);
 });
 
-test('Procedural bone detector & animator lowers arms out of T-pose on both Mixamo and custom secret_char_1111.glb hierarchies', () => {
+test('Procedural bone detector & animator lowers arms out of T-pose, mounts 3P weapons on wrist_018, and animates combat & slide poses cleanly', () => {
   // 1. Custom hierarchy matching secret_char_1111.glb
   const customRoot = new THREE.Group();
   const hips = new THREE.Bone();
@@ -223,6 +225,10 @@ test('Procedural bone detector & animator lowers arms out of T-pose on both Mixa
   const rightElbow = new THREE.Bone();
   rightElbow.name = 'elbow_016';
   rightElbow.position.set(-0.3, 0, 0);
+  const rightWrist = new THREE.Bone();
+  rightWrist.name = 'wrist_018';
+  rightWrist.position.set(-0.22, 0, 0);
+  rightElbow.add(rightWrist);
   rightUpper.add(rightElbow);
 
   const leftUpper = new THREE.Bone();
@@ -231,6 +237,10 @@ test('Procedural bone detector & animator lowers arms out of T-pose on both Mixa
   const leftElbow = new THREE.Bone();
   leftElbow.name = 'elbow_2_037';
   leftElbow.position.set(0.3, 0, 0);
+  const leftWrist = new THREE.Bone();
+  leftWrist.name = 'wrist_2_039';
+  leftWrist.position.set(0.22, 0, 0);
+  leftElbow.add(leftWrist);
   leftUpper.add(leftElbow);
 
   const leftThigh = new THREE.Bone();
@@ -261,13 +271,16 @@ test('Procedural bone detector & animator lowers arms out of T-pose on both Mixa
   assert.equal(detected.rightUpperArm, rightUpper);
   assert.equal(detected.leftForeArm, leftElbow);
   assert.equal(detected.rightForeArm, rightElbow);
+  assert.equal(detected.rightHand, rightWrist);
+  assert.equal(detected.leftHand, leftWrist);
   assert.equal(detected.leftThigh, leftThigh);
   assert.equal(detected.rightThigh, rightThigh);
   assert.equal(detected.leftCalf, leftKnee);
   assert.equal(detected.rightCalf, rightKnee);
 
-  const rig = createProceduralCharacterRig(customRoot);
+  const rig = createProceduralCharacterRig(customRoot, 'none');
   assert.equal(rig.hasUsableRig, true);
+  assert.equal(rig.weaponMountBone, rightWrist);
   customRoot.updateMatrixWorld(true);
 
   // Verify elbows dropped cleanly downward below shoulders (no longer T-pose!)
@@ -283,12 +296,34 @@ test('Procedural bone detector & animator lowers arms out of T-pose on both Mixa
   assert.ok(leftElbowW.y < leftShoulderW.y - 0.2, `Expected left elbow lowered below shoulder, got dy=${leftElbowW.y - leftShoulderW.y}`);
   assert.ok(rightElbowW.y < rightShoulderW.y - 0.2, `Expected right elbow lowered below shoulder, got dy=${rightElbowW.y - rightShoulderW.y}`);
 
-  // Step walk animation smoothly without errors
+  // Switch to Rifle combat stance & verify right wrist moves forward (+Z) to hold weapon
+  rig.setWeaponKind('rifle');
+  rig.update(0.03, { moveSpeed01: 0, weaponKind: 'rifle', isADS: true, recoil01: 0.4 });
+  customRoot.updateMatrixWorld(true);
+  const rightWristCombatW = new THREE.Vector3();
+  rightWrist.getWorldPosition(rightWristCombatW);
+  assert.ok(rightWristCombatW.z > rightShoulderW.z + 0.1, `Expected combat right hand forward (+Z), got dz=${rightWristCombatW.z - rightShoulderW.z}`);
+
+  // Step walk animation smoothly without drift or NaN
   const beforeThighQ = leftThigh.quaternion.clone();
   for (let i = 0; i < 10; i++) {
-    rig.update(0.03, 1.0, false);
+    rig.update(0.03, { moveSpeed01: 1.0, weaponKind: 'rifle', isReloading: i > 5, reloadProgress01: 0.5 });
   }
   assert.ok(beforeThighQ.angleTo(leftThigh.quaternion) > 0.05, 'Expected walking leg swing');
+
+  // Trigger full 3P Tactical Slide and verify pelvis drop & non-NaN pose
+  const standY = customRoot.position.y;
+  for (let i = 0; i < 12; i++) {
+    rig.update(0.03, { moveSpeed01: 1.0, isSliding: true, slideProgress01: i / 12, weaponKind: 'rifle' });
+  }
+  assert.ok(customRoot.position.y < standY - 0.45, `Expected pelvis drop during slide, got dy=${customRoot.position.y - standY}`);
+  assert.ok(Number.isFinite(leftThigh.quaternion.x) && Number.isFinite(rightKnee.quaternion.w));
+
+  // Recover smoothly from slide back to upright
+  for (let i = 0; i < 20; i++) {
+    rig.update(0.04, { moveSpeed01: 0, isSliding: false, weaponKind: 'pistol' });
+  }
+  assert.ok(Math.abs(customRoot.position.y - standY) < 0.05, 'Expected smooth recovery to upright after slide');
 
   // 2. Standard Mixamo-style naming detection
   const mixamoRoot = new THREE.Group();
@@ -301,6 +336,9 @@ test('Procedural bone detector & animator lowers arms out of T-pose on both Mixa
   mRightArm.name = 'mixamorigRightArm';
   const mRightForeArm = new THREE.Bone();
   mRightForeArm.name = 'mixamorigRightForeArm';
+  const mRightHand = new THREE.Bone();
+  mRightHand.name = 'mixamorigRightHand';
+  mRightForeArm.add(mRightHand);
   mRightArm.add(mRightForeArm);
   mixamoRoot.add(mLeftArm, mRightArm);
   const mixamoDetected = detectCharacterRigBones(mixamoRoot);
@@ -308,5 +346,6 @@ test('Procedural bone detector & animator lowers arms out of T-pose on both Mixa
   assert.equal(mixamoDetected.rightUpperArm, mRightArm);
   assert.equal(mixamoDetected.leftForeArm, mLeftForeArm);
   assert.equal(mixamoDetected.rightForeArm, mRightForeArm);
+  assert.equal(mixamoDetected.rightHand, mRightHand);
 });
 

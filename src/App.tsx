@@ -36,6 +36,7 @@ import {
   computeSoftAimAssistAngles,
   isRemotePlayerEligibleForAimAssist,
   SLIDE_COOLDOWN_SEC,
+  SLIDE_MIN_TRIGGER_SPEED,
   PLAYER_STAND_EYE_HEIGHT,
   createInitialSlideState,
   triggerSlide,
@@ -319,7 +320,9 @@ import {
 } from './game/cosmetics';
 import {
   instantiateSecretCharacter,
+  type CharacterPoseInput,
   type LoadedSecretCharacter,
+  type SecretCharWeaponKind,
 } from './game/secretCharacter3d';
 import {
   MYTHIC_M249_EMOTE_ID,
@@ -2571,7 +2574,7 @@ export default function App() {
       const w = Math.max(1, window.innerWidth || renderer.domElement?.clientWidth || 1280);
       const h = Math.max(1, window.innerHeight || renderer.domElement?.clientHeight || 720);
       const aqEffects = getAdaptiveQualityEffects(adaptiveQuality.stage);
-      const effectiveDpr = computeEffectivePixelRatio({
+      const rawEffectiveDpr = computeEffectivePixelRatio({
         devicePixelRatio: window.devicePixelRatio || 1,
         resScale: gfx.resScale,
         preset: gfx.preset,
@@ -2581,6 +2584,7 @@ export default function App() {
         dynamicResScale: autoQualityRef.current ? dynamicRes.scale : 1.0,
         batterySaver: batterySaverRef.current,
       });
+      const effectiveDpr = isMobileDevice ? Math.min(rawEffectiveDpr, 1.5) : rawEffectiveDpr;
       lastEffectiveDpr = effectiveDpr;
       renderer.setPixelRatio(effectiveDpr);
       renderer.setSize(w, h);
@@ -2707,6 +2711,7 @@ export default function App() {
     // =========================================================
     const wallColliders: WallCollider[] = [];
     const shootableEnvironment: THREE.Object3D[] = [];
+    const staticCameraColliders: THREE.Object3D[] = [];
     const mapRootGroup = new THREE.Group();
     scene.add(mapRootGroup);
 
@@ -2867,6 +2872,7 @@ export default function App() {
       }
       wallColliders.length = 0;
       shootableEnvironment.length = 0;
+      staticCameraColliders.length = 0;
       pots.length = 0;
     }
 
@@ -3009,6 +3015,7 @@ export default function App() {
         mapDisposableGeometries.push(geo);
         mapRootGroup.add(mesh);
         shootableEnvironment.push(mesh);
+        staticCameraColliders.push(mesh);
       }
       if (collidable && yBase < 1.8) {
         wallColliders.push({
@@ -3081,6 +3088,7 @@ export default function App() {
           freezeStaticTransform(mesh);
           mapRootGroup.add(mesh);
           shootableEnvironment.push(mesh);
+          staticCameraColliders.push(mesh);
         });
         activeShootableBatches.clear();
         activeShootableBatches = null;
@@ -3275,6 +3283,7 @@ export default function App() {
         freezeStaticTransform(floorMesh);
         mapRootGroup.add(floorMesh);
         shootableEnvironment.push(floorMesh);
+        staticCameraColliders.push(floorMesh);
 
         const zoneCenter = new THREE.Mesh(
           trackGeo(new THREE.RingGeometry(4.2, 4.55, 28)),
@@ -3373,6 +3382,7 @@ export default function App() {
         freezeStaticTransform(floorMesh);
         mapRootGroup.add(floorMesh);
         shootableEnvironment.push(floorMesh);
+        staticCameraColliders.push(floorMesh);
 
         const periMat = trackMat(
           new THREE.MeshStandardMaterial({
@@ -3449,6 +3459,7 @@ export default function App() {
         freezeStaticTransform(floorMesh);
         mapRootGroup.add(floorMesh);
         shootableEnvironment.push(floorMesh);
+        staticCameraColliders.push(floorMesh);
 
         // Symmetrical center line & duel ring (visual clarity for both spawns)
         const midLine = new THREE.Mesh(
@@ -3565,6 +3576,7 @@ export default function App() {
         freezeStaticTransform(floorMesh);
         mapRootGroup.add(floorMesh);
         shootableEnvironment.push(floorMesh);
+        staticCameraColliders.push(floorMesh);
 
         // Sandstone Courtyard Paved Ring
         const courtyardOctMat = trackMat(
@@ -5605,7 +5617,8 @@ export default function App() {
 
       void instantiateSecretCharacter({
         targetHeight: 1.76,
-        maxAnisotropy: maxAniso,
+        maxAnisotropy: isMobileDevice ? 1 : maxAniso,
+        initialWeaponKind: 'rifle',
         signal: ctrl.signal,
       }).then((inst) => {
         if (e.secretCharAbortCtrl === ctrl) {
@@ -6850,7 +6863,7 @@ export default function App() {
       setIsTempestAdsSight(sightMode.showTempestSight2D);
 
       if (screenStateRef.current === 'playing' || screenStateRef.current === 'paused') {
-        weaponPivot.visible = view.showWeaponPivot && !isThirdPersonActiveNow();
+        syncViewVisibility();
       }
       if (w) {
         w.model.group.visible = view.showWeaponModel;
@@ -6928,6 +6941,7 @@ export default function App() {
           w.model.mag.visible = w.mag > 0 || cheatConfigRef.current.infiniteAmmo;
         }
       });
+      localPlayer3pSecretChar?.setWeaponKind(resolveSecretCharWeaponKind(WEAPONS[idx]?.id));
       syncSniperScopeState();
       if (switched) {
         fireCooldown = 0;
@@ -6971,6 +6985,10 @@ export default function App() {
         (playModeRef.current === 'training' && trainingConfigRef.current.infiniteAmmo) ||
         w.reserve > 0;
       if (w.isMelee || isReloading || w.mag >= w.magSize || !hasReserve) return;
+      if (isADS) {
+        isADS = false;
+        document.getElementById('btn-ads')?.classList.remove('active-ads');
+      }
       isReloading = true;
       reloadProgress = 0;
       lastTempestReloadPhase = 'idle';
@@ -8317,6 +8335,11 @@ export default function App() {
     // Warzone-Style ADS Toggle: Can aim down sights even while reloading!
     function toggleADS(forceState?: boolean) {
       const w = WEAPONS[currentWeaponIdx];
+      const desired = typeof forceState === 'boolean' ? forceState : !isADS;
+      // Allow crisp quick-scoping right after weapon swap instead of silently dropping the ADS tap
+      if (desired && switchAnim > 0 && w && !w.isMelee && !localEmoteActive && player.hp > 0) {
+        switchAnim = 0;
+      }
       const allowed = canEnterAds({
         isPlaying: screenStateRef.current === 'playing',
         isMatchOver: Boolean(peerManager.getRoom()?.roundPhase === 'match_over'),
@@ -8326,7 +8349,6 @@ export default function App() {
         isSwitchingWeapon: switchAnim > 0.12,
         isMelee: Boolean(w?.isMelee),
       });
-      const desired = typeof forceState === 'boolean' ? forceState : !isADS;
       isADS = desired && allowed;
       document.getElementById('btn-ads')?.classList.toggle('active-ads', isADS);
       syncSniperScopeState();
@@ -8353,21 +8375,39 @@ export default function App() {
     }
 
     function triggerLocalSlide() {
+      if (screenStateRef.current !== 'playing') return;
       const activeRoom = peerManager.getRoom();
       const roomSlideAllowed = activeRoom?.slideAllowed !== false;
       const frozen = isRoundInputLocked(activeRoom) || isLocalSpectating;
       const horizSpeed = Math.hypot(player.vel.x, player.vel.z);
       const forwardX = -Math.sin(player.yaw);
       const forwardZ = -Math.cos(player.yaw);
-      const dirX = horizSpeed > 0.35 ? player.vel.x / horizSpeed : forwardX;
-      const dirZ = horizSpeed > 0.35 ? player.vel.z / horizSpeed : forwardZ;
+
+      // Compute intended direction from active velocity, joystick tilt, or forward facing direction
+      const sinY = Math.sin(player.yaw);
+      const cosY = Math.cos(player.yaw);
+      const joyMag = Math.hypot(joyMoveX, joyMoveY);
+      let dirX = forwardX;
+      let dirZ = forwardZ;
+      if (horizSpeed > 0.35) {
+        dirX = player.vel.x / horizSpeed;
+        dirZ = player.vel.z / horizSpeed;
+      } else if (joyMag > 0.12) {
+        const jx = joyMoveX / joyMag;
+        const jz = joyMoveY / joyMag;
+        dirX = jx * cosY + jz * sinY;
+        dirZ = -jx * sinY + jz * cosY;
+      }
+      // Give a crisp forward boost when grounded & tapping Slide (even at moderate joystick tilt!)
+      const effectiveSlideTriggerSpeed = Math.max(horizSpeed, SLIDE_MIN_TRIGGER_SPEED + 0.25);
+
       const next = triggerSlide(slideState, {
         featureEnabled: ogFeaturesRef.current.tacticalSlide && slideAlphaEnabledRef.current,
         roomSlideAllowed,
         onGround: player.onGround,
         isDead: player.hp <= 0,
         isFrozen: frozen,
-        moveSpeed: horizSpeed,
+        moveSpeed: effectiveSlideTriggerSpeed,
         dirX,
         dirZ,
       });
@@ -8892,17 +8932,12 @@ export default function App() {
         }
       }
     };
-    const onWindowPointerCancel = () => {
-      resetTouchInputState();
-    };
     window.addEventListener('touchend', onWindowTouchRelease, { passive: true });
     window.addEventListener('touchcancel', onWindowTouchRelease, { passive: true });
-    window.addEventListener('pointercancel', onWindowPointerCancel, { passive: true });
     touchCleanupCallbacks.push(() => {
       canvas.removeEventListener('contextmenu', onContextMenu);
       window.removeEventListener('touchend', onWindowTouchRelease);
       window.removeEventListener('touchcancel', onWindowTouchRelease);
-      window.removeEventListener('pointercancel', onWindowPointerCancel);
     });
 
     // =========================================================
@@ -10306,7 +10341,7 @@ export default function App() {
       setDeferredSkinNoticeFa(null);
     };
 
-    // Third-Person (3P) camera scratch math & local player character representation (zero per-frame allocations)
+    // Third-Person (3P) camera scratch math, frustum culling, and SINGLETON player avatar (zero per-frame allocations)
     const _tpPivot = new THREE.Vector3();
     const _tpForward = new THREE.Vector3();
     const _tpRight = new THREE.Vector3();
@@ -10316,13 +10351,34 @@ export default function App() {
     const _tpSmoothedCam = new THREE.Vector3();
     const _tpCamRaycaster = new THREE.Raycaster();
     const _tpCamHitsScratch: THREE.Intersection[] = [];
+    const _projScreenMatrix = new THREE.Matrix4();
+    const _camFrustum = new THREE.Frustum();
+    const _enemyCullSphere = new THREE.Sphere(new THREE.Vector3(), 1.85);
+    const _player3pPoseScratch: CharacterPoseInput = {};
+    const _enemy3pPoseScratch: CharacterPoseInput = {};
+    let botPoseFrameTick = 0;
     let tpCamInitialized = false;
+    let tpAdsBlend = 0;
     let localPlayer3pWalkPhase = 0;
+
+    function resolveSecretCharWeaponKind(weaponId: string | undefined): SecretCharWeaponKind {
+      if (!weaponId) return 'rifle';
+      if (weaponId === 'sniper') return 'sniper';
+      if (weaponId === 'pistol' || weaponId === 'deagle') return 'pistol';
+      if (weaponId === 'katana') return 'melee';
+      return 'rifle';
+    }
 
     const localPlayer3pGroup = new THREE.Group();
     localPlayer3pGroup.name = 'local_player_3p_root';
     localPlayer3pGroup.visible = false;
     scene.add(localPlayer3pGroup);
+
+    // Lightweight unlit circular blob shadow under player feet in 3P (zero SkinnedMesh shadow overhead)
+    const localPlayer3pShadowDisc = new THREE.Mesh(sharedBotGeos.shadowDisc, sharedBotShadowMat);
+    localPlayer3pShadowDisc.rotation.x = -Math.PI / 2;
+    localPlayer3pShadowDisc.position.y = 0.015;
+    localPlayer3pGroup.add(localPlayer3pShadowDisc);
 
     // Lightweight default 3P tactical soldier reusing sharedBotGeos (0 extra geometries)
     const localPlayer3pBodyMat = new THREE.MeshStandardMaterial({
@@ -10397,7 +10453,7 @@ export default function App() {
 
     function syncLocalPlayer3pAvatar() {
       const wantSecret =
-        screenStateRef.current === 'playing' &&
+        (screenStateRef.current === 'playing' || screenStateRef.current === 'paused') &&
         cameraViewModeRef.current === '3p' &&
         isLocal3pSecretAvatarAllowed();
 
@@ -10416,9 +10472,11 @@ export default function App() {
         return;
       }
 
+      const activeW = WEAPONS[currentWeaponIdx];
       if (localPlayer3pSecretChar) {
         localPlayer3pDefaultVisual.group.visible = false;
         localPlayer3pSecretChar.root.visible = true;
+        localPlayer3pSecretChar.setWeaponKind(resolveSecretCharWeaponKind(activeW?.id));
         return;
       }
 
@@ -10429,7 +10487,8 @@ export default function App() {
 
       void instantiateSecretCharacter({
         targetHeight: 1.72,
-        maxAnisotropy: maxAniso,
+        maxAnisotropy: isMobileDevice ? 1 : maxAniso,
+        initialWeaponKind: resolveSecretCharWeaponKind(activeW?.id),
         signal: ctrl.signal,
       }).then((inst) => {
         if (localPlayer3pSecretAbort === ctrl) {
@@ -10438,23 +10497,30 @@ export default function App() {
         localPlayer3pSecretLoading = false;
         const stillValid =
           !ctrl.signal.aborted &&
-          screenStateRef.current === 'playing' &&
+          (screenStateRef.current === 'playing' || screenStateRef.current === 'paused') &&
           cameraViewModeRef.current === '3p' &&
           isLocal3pSecretAvatarAllowed();
         if (!inst || !stillValid) {
           inst?.dispose();
           return;
         }
+        // Strictly guarantee singleton: dispose any stray instance before attaching
+        if (localPlayer3pSecretChar) {
+          localPlayer3pGroup.remove(localPlayer3pSecretChar.root);
+          localPlayer3pSecretChar.dispose();
+        }
         localPlayer3pSecretChar = inst;
         inst.root.position.set(0, 0, 0);
         inst.root.rotation.set(0, 0, 0);
+        inst.setWeaponKind(resolveSecretCharWeaponKind(WEAPONS[currentWeaponIdx]?.id));
         localPlayer3pGroup.add(inst.root);
         localPlayer3pDefaultVisual.group.visible = false;
+        syncViewVisibility();
       });
     }
 
     function isThirdPersonActiveNow(): boolean {
-      if (cameraViewModeRef.current !== '3p' || isLocalSpectating) return false;
+      if (cameraViewModeRef.current !== '3p' || isLocalSpectating || player.hp <= 0) return false;
       const v = getCurrentResolvedView();
       return (
         !v.sightMode.showSniperScope2D &&
@@ -10463,11 +10529,34 @@ export default function App() {
       );
     }
 
+    /**
+     * Single source of truth for 1P viewmodel vs 3P singleton player avatar visibility.
+     * Guarantees zero duplicate avatars and zero floating viewmodels across all transitions.
+     */
+    function syncViewVisibility() {
+      const inMatch = screenStateRef.current === 'playing' || screenStateRef.current === 'paused';
+      if (!inMatch || isLocalSpectating || player.hp <= 0) {
+        localPlayer3pGroup.visible = false;
+        if (!inMatch) weaponPivot.visible = false;
+        return;
+      }
+      const view = getCurrentResolvedView();
+      const show3p =
+        cameraViewModeRef.current === '3p' &&
+        !view.sightMode.showSniperScope2D &&
+        !view.sightMode.showEclipseSight2D &&
+        !view.sightMode.showTempestSight2D;
+
+      localPlayer3pGroup.visible = show3p;
+      weaponPivot.visible = show3p ? false : view.showWeaponPivot;
+    }
+
     function syncCameraPerspective() {
       tpCamInitialized = false;
+      tpAdsBlend = 0;
       syncLocalPlayer3pAvatar();
-      syncOfflineSecretCharacter();
       syncSniperScopeState();
+      syncViewVisibility();
       if (screenStateRef.current === 'playing') {
         showCenterAlert(
           cameraViewModeRef.current === '3p' ? 'نمای سوم‌شخص (3P)' : 'نمای اول‌شخص (1P)',
@@ -10476,87 +10565,25 @@ export default function App() {
       }
     }
 
-    // Strictly Offline/Practice cosmetic character (never loaded before unlock+equip, never active in online rooms)
-    // Shown as a spawn companion in 1P; in 3P the player's own 3P avatar renders the equipped character directly.
-    let secretCharOfflineInstance: LoadedSecretCharacter | null = null;
-    let secretCharAbortCtrl: AbortController | null = null;
-    let secretCharLoading = false;
-
+    // No separate stationary 1P spawn companion — singleton 3P avatar is the ONLY player character instance
     function disposeOfflineSecretCharacter() {
-      if (secretCharAbortCtrl) {
-        secretCharAbortCtrl.abort();
-        secretCharAbortCtrl = null;
+      if (localPlayer3pSecretAbort) {
+        localPlayer3pSecretAbort.abort();
+        localPlayer3pSecretAbort = null;
       }
-      secretCharLoading = false;
-      if (secretCharOfflineInstance) {
-        scene.remove(secretCharOfflineInstance.root);
-        secretCharOfflineInstance.dispose();
-        secretCharOfflineInstance = null;
+      localPlayer3pSecretLoading = false;
+      if (localPlayer3pSecretChar) {
+        localPlayer3pGroup.remove(localPlayer3pSecretChar.root);
+        localPlayer3pSecretChar.dispose();
+        localPlayer3pSecretChar = null;
       }
-    }
-
-    function positionOfflineSecretCharacter(target: THREE.Object3D) {
-      const fwdX = -Math.sin(player.yaw);
-      const fwdZ = -Math.cos(player.yaw);
-      const leftX = -Math.cos(player.yaw);
-      const leftZ = Math.sin(player.yaw);
-      const px = player.pos.x + fwdX * 3.1 + leftX * 1.35;
-      const pz = player.pos.z + fwdZ * 3.1 + leftZ * 1.35;
-      target.position.set(px, 0, pz);
-      target.rotation.set(0, Math.atan2(player.pos.x - px, player.pos.z - pz), 0);
+      localPlayer3pDefaultVisual.group.visible = true;
+      localPlayer3pGroup.visible = false;
     }
 
     function syncOfflineSecretCharacter() {
       syncLocalPlayer3pAvatar();
-      const shouldShowCompanion =
-        screenStateRef.current === 'playing' &&
-        cameraViewModeRef.current === '1p' &&
-        !peerManager.getRoom() &&
-        !isOgModeRef.current &&
-        cosmeticsStateRef.current.secretCharacterUnlocked === true &&
-        cosmeticsStateRef.current.secretCharacterEquipped === true;
-
-      if (!shouldShowCompanion) {
-        disposeOfflineSecretCharacter();
-        return;
-      }
-
-      if (secretCharOfflineInstance) {
-        positionOfflineSecretCharacter(secretCharOfflineInstance.root);
-        secretCharOfflineInstance.root.visible = true;
-        return;
-      }
-
-      if (secretCharLoading) return;
-      secretCharLoading = true;
-      const ctrl = new AbortController();
-      secretCharAbortCtrl = ctrl;
-
-      void instantiateSecretCharacter({
-        targetHeight: 1.72,
-        maxAnisotropy: maxAniso,
-        signal: ctrl.signal,
-      }).then((loaded) => {
-        if (secretCharAbortCtrl === ctrl) {
-          secretCharAbortCtrl = null;
-        }
-        secretCharLoading = false;
-        const stillValid =
-          !ctrl.signal.aborted &&
-          screenStateRef.current === 'playing' &&
-          cameraViewModeRef.current === '1p' &&
-          !peerManager.getRoom() &&
-          !isOgModeRef.current &&
-          cosmeticsStateRef.current.secretCharacterUnlocked === true &&
-          cosmeticsStateRef.current.secretCharacterEquipped === true;
-        if (!loaded || !stillValid) {
-          loaded?.dispose();
-          return;
-        }
-        secretCharOfflineInstance = loaded;
-        positionOfflineSecretCharacter(loaded.root);
-        scene.add(loaded.root);
-      });
+      syncViewVisibility();
     }
 
     // Expose Engine API to React UI
@@ -10726,13 +10753,19 @@ export default function App() {
         screenStateRef.current = 'playing';
         document.body.dataset.state = 'playing';
         setScreenState('playing');
+        tpCamInitialized = false;
         syncOfflineSecretCharacter();
+        syncViewVisibility();
         ensureRendererReadyAndPaintFrame();
         wakeRenderLoop(false);
       },
       pauseSession: () => {
         Object.keys(keys).forEach((k) => (keys[k] = false));
         resetTouchInputState();
+        isADS = false;
+        slideState = createInitialSlideState();
+        tpAdsBlend = 0;
+        document.getElementById('btn-ads')?.classList.remove('active-ads');
         if (document.pointerLockElement) document.exitPointerLock?.();
         markModalOpenStart(
           effectiveUiVersionRef.current === 'v4'
@@ -10749,6 +10782,7 @@ export default function App() {
         screenStateRef.current = 'paused';
         document.body.dataset.state = 'paused';
         setScreenState('paused');
+        syncSniperScopeState();
         setShowSettingsModal(true);
       },
       returnToTitle: () => {
@@ -10763,6 +10797,8 @@ export default function App() {
         isADS = false;
         isReloading = false;
         reloadProgress = 0;
+        slideState = createInitialSlideState();
+        tpAdsBlend = 0;
         lastTempestReloadPhase = 'idle';
         lastEclipseReloadPhase = 'idle';
         lastEclipseReloadShellIndex = -1;
@@ -10795,6 +10831,7 @@ export default function App() {
         disposeOfflineSecretCharacter();
         localPlayer3pGroup.visible = false;
         tpCamInitialized = false;
+        flashlight.position.set(0.14, -0.1, -0.25);
         screenStateRef.current = 'title';
         document.body.dataset.state = 'title';
         setScreenState('title');
@@ -12371,7 +12408,8 @@ export default function App() {
         landDip: camLandDip,
         screenShake,
       });
-      const targetCamRoll = camMotion.rollZ - currentLean * 0.28;
+      const slideRollTilt = slideState.active ? -0.125 : 0;
+      const targetCamRoll = camMotion.rollZ - currentLean * 0.28 + slideRollTilt;
       camRoll += (targetCamRoll - camRoll) * (1 - Math.exp(-16 * dt));
 
       let leanOffsetX = Math.cos(player.yaw) * currentLean * 0.68;
@@ -12385,15 +12423,22 @@ export default function App() {
       const thirdPersonNow =
         cameraViewModeRef.current === '3p' &&
         !isLocalSpectating &&
+        player.hp > 0 &&
         !viewNow.sightMode.showSniperScope2D &&
         !viewNow.sightMode.showEclipseSight2D &&
         !viewNow.sightMode.showTempestSight2D;
+
+      // Smoothly interpolate 3P ADS zoom & slide pose factors (zero snaps)
+      const targetTpAds = thirdPersonNow && viewNow.effectiveAds ? 1 : 0;
+      tpAdsBlend += (targetTpAds - tpAdsBlend) * (1 - Math.exp(-15 * dt));
+      if (tpAdsBlend < 0.002 && targetTpAds === 0) tpAdsBlend = 0;
 
       if (isLocalSpectating) {
         weaponPivot.visible = false;
         laserDotMesh.visible = false;
         localPlayer3pGroup.visible = false;
         tpCamInitialized = false;
+        flashlight.position.set(0.14, -0.1, -0.25);
         const specOp = spectateTargetId ? remoteOperators.get(spectateTargetId) : undefined;
         if (specOp && specOp.root.visible) {
           const opYaw = specOp.root.rotation.y;
@@ -12423,64 +12468,93 @@ export default function App() {
           camera.lookAt(0, 1.2, 0);
         }
       } else if (thirdPersonNow) {
-        // Hide floating FPS viewmodel and show full player character model synced to movement/yaw
+        // 1. Update singleton playerAvatar position, yaw & tactical pose FIRST (before 3P camera math — zero 1-frame drift!)
         weaponPivot.visible = false;
-        localPlayer3pGroup.visible = player.hp > 0;
+        localPlayer3pGroup.visible = true;
         localPlayer3pGroup.position.set(player.pos.x, player.pos.y, player.pos.z);
         // Character models face +Z; player forward is (-sin(yaw), 0, -cos(yaw)), so +PI faces away from 3P camera
         localPlayer3pGroup.rotation.set(0, player.yaw + Math.PI, 0);
 
         const horizSpeed = Math.hypot(player.vel.x, player.vel.z);
-        const speed01 = Math.min(1.15, horizSpeed / 5.2);
+        const speed01 = Math.min(1.2, horizSpeed / 5.2);
         const isAirborne = !player.onGround;
+        const activeWeaponKind = resolveSecretCharWeaponKind(w.id);
+        const recoil01 = Math.min(1, Math.abs(recoilPos.z) * 10 + Math.abs(recoilRot.x) * 4);
+        const slideProgress01 =
+          slideState.active && slideState.durationSec > 0.01
+            ? Math.min(1, slideState.elapsedSec / slideState.durationSec)
+            : 0;
+
         if (localPlayer3pSecretChar && isLocal3pSecretAvatarAllowed()) {
           localPlayer3pDefaultVisual.group.visible = false;
           localPlayer3pSecretChar.root.visible = true;
-          localPlayer3pSecretChar.update(dt, speed01, isAirborne);
+          _player3pPoseScratch.moveSpeed01 = speed01;
+          _player3pPoseScratch.isAirborne = isAirborne;
+          _player3pPoseScratch.isSliding = slideState.active;
+          _player3pPoseScratch.slideProgress01 = slideProgress01;
+          _player3pPoseScratch.isADS = viewNow.effectiveAds;
+          _player3pPoseScratch.aimPitchRad = player.pitch;
+          _player3pPoseScratch.recoil01 = recoil01;
+          _player3pPoseScratch.isReloading = isReloading;
+          _player3pPoseScratch.reloadProgress01 = isReloading
+            ? Math.min(1, reloadProgress / Math.max(0.1, w.reloadTime))
+            : 0;
+          _player3pPoseScratch.weaponKind = activeWeaponKind;
+          localPlayer3pSecretChar.update(dt, _player3pPoseScratch);
         } else {
           if (localPlayer3pSecretChar) {
             localPlayer3pSecretChar.root.visible = false;
           }
           localPlayer3pDefaultVisual.group.visible = true;
-          localPlayer3pWalkPhase += dt * (speed01 > 0.05 ? 6.4 + speed01 * 4.8 : 1.8);
-          const legSwing = speed01 > 0.05 ? Math.sin(localPlayer3pWalkPhase) * 0.56 * Math.min(1, speed01) : 0;
-          localPlayer3pDefaultVisual.legL.rotation.x = legSwing;
-          localPlayer3pDefaultVisual.legR.rotation.x = -legSwing;
-          localPlayer3pDefaultVisual.armL.rotation.x = -0.35 - legSwing * 0.35;
-          localPlayer3pDefaultVisual.armR.rotation.x = -0.35 + legSwing * 0.35;
+          localPlayer3pWalkPhase += dt * (speed01 > 0.05 && !slideState.active ? 6.4 + speed01 * 4.8 : 1.8);
+          const legSwing =
+            speed01 > 0.05 && !slideState.active
+              ? Math.sin(localPlayer3pWalkPhase) * 0.56 * Math.min(1, speed01)
+              : 0;
+          const slideDrop = slideState.active ? 1 : 0;
+          localPlayer3pDefaultVisual.group.position.y +=
+            (-0.56 * slideDrop - localPlayer3pDefaultVisual.group.position.y) * (1 - Math.exp(-16 * dt));
+          localPlayer3pDefaultVisual.group.rotation.x +=
+            (-0.52 * slideDrop - localPlayer3pDefaultVisual.group.rotation.x) * (1 - Math.exp(-16 * dt));
+          localPlayer3pDefaultVisual.legL.rotation.x = slideState.active ? -1.1 : legSwing;
+          localPlayer3pDefaultVisual.legR.rotation.x = slideState.active ? 0.55 : -legSwing;
+          localPlayer3pDefaultVisual.armL.rotation.x = -0.45 - legSwing * 0.25;
+          localPlayer3pDefaultVisual.armR.rotation.x = -0.45 + legSwing * 0.25;
         }
 
-        // Over-the-right-shoulder camera with wall/obstacle collision pullback raycast
+        // 2. Compute smooth over-the-right-shoulder 3P camera (tracks slide height drop & smooth ADS zoom)
         const tpYaw = player.yaw + camRecoilYaw;
         const tpPitch = Math.max(-1.05, Math.min(1.05, player.pitch + camRecoilPitch));
         const cosP = Math.cos(tpPitch);
         _tpForward.set(-Math.sin(tpYaw) * cosP, Math.sin(tpPitch), -Math.cos(tpYaw) * cosP).normalize();
         _tpRight.set(Math.cos(tpYaw), 0, -Math.sin(tpYaw));
 
-        const pivotY = player.pos.y + Math.max(1.12, currentEyeHeight * 0.96);
+        // Follow slide eye-height drop smoothly (1.60m standing -> ~0.86m sliding)
+        const pivotY = player.pos.y + Math.max(0.76, currentEyeHeight * 0.94);
         _tpPivot.set(player.pos.x, pivotY, player.pos.z);
 
-        const rightOffset = isADS ? 0.58 : 0.52;
-        const upOffset = 0.16;
-        const desiredDist = isADS ? 2.15 : 3.25;
+        const rightOffset = 0.5 + tpAdsBlend * 0.12;
+        const upOffset = 0.16 - tpAdsBlend * 0.06;
+        const desiredDist = 3.2 - tpAdsBlend * 1.35 + (slideState.active ? 0.25 : 0);
         _tpDesiredCam
           .copy(_tpPivot)
           .addScaledVector(_tpRight, rightOffset)
           .addScaledVector(_tpForward, -desiredDist);
         _tpDesiredCam.y += upOffset;
 
+        // Raycast ONLY against cached static arena wall/floor meshes (never bots, pickups, pots, or skinned meshes)
         _tpRayDir.subVectors(_tpDesiredCam, _tpPivot);
         const fullRayDist = _tpRayDir.length();
         let hitWall = false;
-        if (fullRayDist > 0.05) {
+        if (fullRayDist > 0.05 && staticCameraColliders.length > 0) {
           _tpRayDir.divideScalar(fullRayDist);
           _tpCamRaycaster.set(_tpPivot, _tpRayDir);
           _tpCamRaycaster.far = fullRayDist + 0.12;
           _tpCamHitsScratch.length = 0;
-          const tpHits = _tpCamRaycaster.intersectObjects(shootableEnvironment, false, _tpCamHitsScratch);
+          const tpHits = _tpCamRaycaster.intersectObjects(staticCameraColliders, false, _tpCamHitsScratch);
           if (tpHits.length > 0) {
             hitWall = true;
-            const safeDist = Math.max(0.42, tpHits[0].distance - 0.28);
+            const safeDist = Math.max(0.45, tpHits[0].distance - 0.28);
             _tpFinalCam.copy(_tpPivot).addScaledVector(_tpRayDir, safeDist);
           } else {
             _tpFinalCam.copy(_tpDesiredCam);
@@ -12488,14 +12562,13 @@ export default function App() {
         } else {
           _tpFinalCam.copy(_tpDesiredCam);
         }
-        _tpFinalCam.y = Math.max(player.pos.y + 0.38, _tpFinalCam.y);
+        _tpFinalCam.y = Math.max(player.pos.y + 0.36, _tpFinalCam.y);
 
         if (!tpCamInitialized) {
           _tpSmoothedCam.copy(_tpFinalCam);
           tpCamInitialized = true;
         } else {
-          // Pull in fast on obstacle hit to eliminate wall clipping; ease out smoothly in open space
-          const followRate = hitWall ? 28 : 15;
+          const followRate = hitWall ? 30 : 18;
           const alpha = 1 - Math.exp(-followRate * dt);
           _tpSmoothedCam.lerp(_tpFinalCam, alpha);
         }
@@ -12503,10 +12576,13 @@ export default function App() {
         camera.position.copy(_tpSmoothedCam);
         camera.rotation.y = tpYaw + (Math.random() - 0.5) * camMotion.shakeAmp * 0.5;
         camera.rotation.x = tpPitch + (Math.random() - 0.5) * camMotion.shakeAmp * 0.5;
-        camera.rotation.z = camRoll * 0.25;
+        camera.rotation.z = camRoll * 0.45;
+        // Shift flashlight forward ahead of player avatar in 3P so it lights the arena instead of washing out the character's back
+        flashlight.position.set(0.18, -0.06, -(desiredDist + 0.35));
       } else {
         localPlayer3pGroup.visible = false;
         tpCamInitialized = false;
+        flashlight.position.set(0.14, -0.1, -0.25);
         if (screenStateRef.current === 'playing' || screenStateRef.current === 'paused') {
           weaponPivot.visible = viewNow.showWeaponPivot;
         }
@@ -12525,19 +12601,27 @@ export default function App() {
         camera.rotation.z = camRoll;
       }
 
-      const targetFov = computeTargetFovForView({
+      // Compute target FOV cleanly (FIXED: pass actual `player.hp <= 0`, NOT `forceNeutralFov`, so Slide/Sprint/ADS FOV all work!)
+      const effectiveAdsFovDelta =
+        thirdPersonNow && !viewNow.sightMode.showSniperScope2D
+          ? Math.min(w.adsFovDelta, -32)
+          : w.adsFovDelta;
+      let targetFov = computeTargetFovForView({
         baseFov,
-        adsFovDelta: w.adsFovDelta,
+        adsFovDelta: effectiveAdsFovDelta,
         isSpectating: isLocalSpectating,
-        isDead: player.hp <= 0 || viewNow.forceNeutralFov,
+        isDead: player.hp <= 0,
         isEmoting: localEmoteActive,
         isSwitchingWeapon: switchAnim > 0.12,
         effectiveAds: viewNow.effectiveAds,
         isSliding: slideState.active,
         isSprinting: sprinting,
       });
+      if (slideState.active && !viewNow.effectiveAds && player.hp > 0 && !isLocalSpectating) {
+        targetFov = baseFov + 10;
+      }
       if (Math.abs(camera.fov - targetFov) > 0.02) {
-        camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-14.5 * dt));
+        camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-15 * dt));
         if (Math.abs(camera.fov - targetFov) <= 0.02) camera.fov = targetFov;
         camera.updateProjectionMatrix();
       }
@@ -13061,6 +13145,11 @@ export default function App() {
         }
       }
 
+      botPoseFrameTick = (botPoseFrameTick + 1) & 0x7fffffff;
+      camera.updateMatrixWorld();
+      _projScreenMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+      _camFrustum.setFromProjectionMatrix(_projScreenMatrix);
+
       for (let i = enemies.length - 1; i >= 0; i--) {
         const e = enemies[i];
         if (e.frostFreezeTimer > 0) {
@@ -13189,7 +13278,7 @@ export default function App() {
 
         let moveX = 0;
         let moveZ = 0;
-        const desiredRange = (e.type === 'rusher' ? 3.2 : 11.5) * e.desiredRangeMult;
+        const desiredRange = (e.type === 'rusher' ? 3.8 : 11.5) * e.desiredRangeMult;
         if (!hasLOS || distToTarget > desiredRange) {
           moveX += dirToTarget.x;
           moveZ += dirToTarget.z;
@@ -13198,9 +13287,11 @@ export default function App() {
           moveX += -dirToTarget.z * e.strafeDir * 0.78;
           moveZ += dirToTarget.x * e.strafeDir * 0.78;
         }
-        if (distToTarget < 2.2) {
-          moveX -= dirToTarget.x * 0.8;
-          moveZ -= dirToTarget.z * 0.8;
+        // Keep clear personal-space separation (~2.75m) so enemies never walk beside the player/camera
+        if (distToTarget < 2.75) {
+          const pushWeight = distToTarget < 2.2 ? 1.85 : 1.05;
+          moveX -= dirToTarget.x * pushWeight;
+          moveZ -= dirToTarget.z * pushWeight;
         }
 
         for (let j = 0; j < enemies.length; j++) {
@@ -13208,9 +13299,9 @@ export default function App() {
           const odx = e.root.position.x - enemies[j].root.position.x;
           const odz = e.root.position.z - enemies[j].root.position.z;
           const od = Math.hypot(odx, odz);
-          if (od > 0.01 && od < 1.8) {
-            moveX += (odx / od) * 1.5;
-            moveZ += (odz / od) * 1.5;
+          if (od > 0.01 && od < 2.1) {
+            moveX += (odx / od) * 1.65;
+            moveZ += (odz / od) * 1.65;
           }
         }
 
@@ -13271,6 +13362,23 @@ export default function App() {
           e.walkPhase += dt * 1.6;
         }
 
+        // Hard radial separation clamp so no enemy ever ends up standing inside player's 2.5m personal space
+        const postPdx = e.root.position.x - player.pos.x;
+        const postPdz = e.root.position.z - player.pos.z;
+        const postPDist = Math.hypot(postPdx, postPdz);
+        if (postPDist > 0.001 && postPDist < 2.45) {
+          const pushRes = resolveCircleAABB(
+            player.pos.x + (postPdx / postPDist) * 2.48,
+            player.pos.z + (postPdz / postPDist) * 2.48,
+            0.62,
+            0,
+            wallColliders,
+            activeArenaHalf
+          );
+          e.root.position.x = pushRes.x;
+          e.root.position.z = pushRes.z;
+        }
+
         // Smoothly transition between Patrolling Stance (0) and Combat Stance (1)
         const stanceState = computeBotStanceTransition(
           e.combatBlend,
@@ -13303,7 +13411,24 @@ export default function App() {
         );
         e.weaponGroup.rotation.set(pose.weaponPitch, pose.weaponYaw, pose.weaponRoll);
         if (e.secretCharVisual) {
-          e.secretCharVisual.update(dt, botIsMoving ? Math.min(1, e.speed / 4.2) : 0, false);
+          // Skip bone pose updates behind the camera frustum; throttle enemies > 18m to every 2nd frame
+          _enemyCullSphere.center.set(e.root.position.x, e.root.position.y + 0.95, e.root.position.z);
+          _enemyCullSphere.radius = 1.85;
+          if (_camFrustum.intersectsSphere(_enemyCullSphere)) {
+            const isFar = distToPlayer > 18;
+            if (!isFar || ((botPoseFrameTick + i) & 1) === 0) {
+              _enemy3pPoseScratch.moveSpeed01 = botIsMoving ? Math.min(1, e.speed / 4.2) : 0;
+              _enemy3pPoseScratch.isAirborne = false;
+              _enemy3pPoseScratch.isSliding = false;
+              _enemy3pPoseScratch.isADS = e.combatBlend > 0.65;
+              _enemy3pPoseScratch.aimPitchRad = 0;
+              _enemy3pPoseScratch.recoil01 = Math.min(1, e.recoilKickZ * 9);
+              _enemy3pPoseScratch.isReloading = false;
+              _enemy3pPoseScratch.reloadProgress01 = 0;
+              _enemy3pPoseScratch.weaponKind = 'rifle';
+              e.secretCharVisual.update(isFar ? dt * 2 : dt, _enemy3pPoseScratch);
+            }
+          }
         }
 
         e.fireTimer -= dt;
@@ -13393,6 +13518,10 @@ export default function App() {
               isADS = false;
               isReloading = false;
               reloadProgress = 0;
+              slideState = createInitialSlideState();
+              tpAdsBlend = 0;
+              tpCamInitialized = false;
+              localPlayer3pGroup.visible = false;
               lastTempestReloadPhase = 'idle';
               lastEclipseReloadPhase = 'idle';
               lastEclipseReloadShellIndex = -1;
@@ -13577,13 +13706,6 @@ export default function App() {
         drawRadar();
       }
 
-      if (secretCharOfflineInstance) {
-        if (peerManager.getRoom()) {
-          disposeOfflineSecretCharacter();
-        } else {
-          secretCharOfflineInstance.update(dt, 0, false);
-        }
-      }
       if (peerManager.getRoom() && enemies.length > 0) {
         for (let ei = 0; ei < enemies.length; ei++) {
           if (enemies[ei].secretCharVisual || enemies[ei].secretCharAbortCtrl) {
@@ -16040,12 +16162,17 @@ export default function App() {
           type="button"
           className="t-btn"
           aria-label="Aim Down Sights"
-          onTouchStart={(e) => e.stopPropagation()}
+          onTouchStart={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          }}
           onPointerDown={(e) => {
+            e.preventDefault();
             e.stopPropagation();
             engineApiRef.current?.toggleADS();
           }}
           onClick={(e) => {
+            e.preventDefault();
             e.stopPropagation();
           }}
           style={{
@@ -16057,7 +16184,8 @@ export default function App() {
             height: `${CONTROL_SLOT_META.ads.baseSizePx}px`,
             transform: `translate(-50%, -50%) scale(${customControlLayout.ads.scale * hudScale})`,
             opacity: customControlLayout.ads.opacity * hudOpacity,
-            zIndex: 15,
+            zIndex: 16,
+            touchAction: 'none',
           }}
         >
           <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -16072,12 +16200,19 @@ export default function App() {
           type="button"
           className="t-btn"
           aria-label="Jump"
-          onTouchStart={(e) => e.stopPropagation()}
+          onTouchStart={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          }}
           onPointerDown={(e) => {
+            e.preventDefault();
             e.stopPropagation();
             window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Space' }));
           }}
-          onClick={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          }}
           style={{
             left: `${customControlLayout.jump.xPct}%`,
             top: `${customControlLayout.jump.yPct}%`,
@@ -16087,7 +16222,8 @@ export default function App() {
             height: `${CONTROL_SLOT_META.jump.baseSizePx}px`,
             transform: `translate(-50%, -50%) scale(${customControlLayout.jump.scale * hudScale})`,
             opacity: customControlLayout.jump.opacity * hudOpacity,
-            zIndex: 15,
+            zIndex: 16,
+            touchAction: 'none',
           }}
         >
           <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round">
@@ -16101,12 +16237,19 @@ export default function App() {
           type="button"
           className="t-btn"
           aria-label="Reload Weapon"
-          onTouchStart={(e) => e.stopPropagation()}
+          onTouchStart={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          }}
           onPointerDown={(e) => {
+            e.preventDefault();
             e.stopPropagation();
             engineApiRef.current?.startReload();
           }}
-          onClick={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          }}
           style={{
             left: `${customControlLayout.reload.xPct}%`,
             top: `${customControlLayout.reload.yPct}%`,
@@ -16116,7 +16259,8 @@ export default function App() {
             height: `${CONTROL_SLOT_META.reload.baseSizePx}px`,
             transform: `translate(-50%, -50%) scale(${customControlLayout.reload.scale * hudScale})`,
             opacity: customControlLayout.reload.opacity * hudOpacity,
-            zIndex: 15,
+            zIndex: 16,
+            touchAction: 'none',
           }}
         >
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
@@ -16133,12 +16277,17 @@ export default function App() {
           className="t-btn"
           aria-label="Switch Next Weapon"
           title="تعویض سلاح"
-          onTouchStart={(e) => e.stopPropagation()}
+          onTouchStart={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          }}
           onPointerDown={(e) => {
+            e.preventDefault();
             e.stopPropagation();
             engineApiRef.current?.cycleNextWeapon();
           }}
           onClick={(e) => {
+            e.preventDefault();
             e.stopPropagation();
             e.currentTarget.blur();
           }}
@@ -16151,7 +16300,8 @@ export default function App() {
             height: `${CONTROL_SLOT_META.swap.baseSizePx}px`,
             transform: `translate(-50%, -50%) scale(${customControlLayout.swap.scale * hudScale})`,
             opacity: customControlLayout.swap.opacity * hudOpacity,
-            zIndex: 15,
+            zIndex: 16,
+            touchAction: 'none',
           }}
         >
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
@@ -16168,13 +16318,17 @@ export default function App() {
             className="t-btn t-btn-slide"
             aria-label="Tactical Slide (Beta)"
             title="اسلاید تاکتیکی (C)"
-            onTouchStart={(e) => e.stopPropagation()}
+            onTouchStart={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+            }}
             onPointerDown={(e) => {
               e.preventDefault();
               e.stopPropagation();
               engineApiRef.current?.triggerSlideAction();
             }}
             onClick={(e) => {
+              e.preventDefault();
               e.stopPropagation();
               e.currentTarget.blur();
             }}
@@ -16187,7 +16341,8 @@ export default function App() {
               height: `${CONTROL_SLOT_META.slide.baseSizePx}px`,
               transform: `translate(-50%, -50%) scale(${customControlLayout.slide.scale * hudScale})`,
               opacity: customControlLayout.slide.opacity * hudOpacity,
-              zIndex: 15,
+              zIndex: 16,
+              touchAction: 'none',
             }}
           >
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">

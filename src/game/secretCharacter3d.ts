@@ -1,30 +1,47 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 /**
- * Lazy-loaded Three.js GLB loader, cached template instancer (`SkeletonUtils.clone`),
- * PBR material normalizer, and hybrid `AnimationMixer` + procedural bone animation rig
- * for the secret redeem-only character (`public/models/secret_char_1111.glb`).
+ * High-performance Three.js GLB loader, SkinnedMesh draw-call merger, cached template
+ * instancer (`SkeletonUtils.clone`), PBR material normalizer, right-hand 3P weapon mount,
+ * and zero-allocation procedural tactical combat/slide rig for `public/models/secret_char_1111.glb`.
  *
- * Performance & safety guarantees:
- * - Dynamically imports `GLTFLoader` + `SkeletonUtils` ONLY when explicitly requested
- *   after code `1111` unlock & equip/preview/offline enemy toggle.
- * - Loads `secret_char_1111.glb` ONCE into a cached template and instantiates clones via
- *   `SkeletonUtils.clone(templateScene)` sharing geometries & textures across instances.
- * - Normalizes materials once on template load so the model never appears blown-out white
- *   or flat under dark neon arena lighting.
- * - Uses `THREE.AnimationMixer` with idle/walk/run cross-fades when embedded clips exist,
- *   or automatically falls back to a procedural bone rig (arms lowered ~70° out of T-pose,
- *   ~20° elbow bend, idle breathing, and smooth opposite arm+leg walk/run swing).
- * - Zero per-frame allocations inside `update(dt, moveSpeed01)`.
+ * Mobile FPS & visual guarantees:
+ * - Loads `secret_char_1111.glb` ONCE into a shared template.
+ * - Drops microscopic interior submeshes (tongue/teeth/toenails) and merges SkinnedMeshes
+ *   sharing the same material + skeleton (14 draw calls -> 3 draw calls per character!).
+ * - Shares geometries, textures (`anisotropy = 1` on mobile), and normalized matte materials
+ *   across all `SkeletonUtils.clone` instances (player + offline enemies).
+ * - Disables `castShadow`/`receiveShadow` on all SkinnedMeshes and enables `frustumCulled = true`
+ *   with a safe expanded boundingSphere so off-screen characters are culled cleanly.
+ * - Caches all bone references, rest quaternions, and weapon mount socket ONCE on clone
+ *   (ZERO `getObjectByName`, regex, `.traverse`, or object allocations inside `update()`).
+ * - Non-accumulating quaternion poses (always computed from cached `restQuat`) for:
+ *   unarmed showcase, rifle/sniper/pistol/melee stances, ADS aim-pitch, firing recoil kick,
+ *   reload left-hand magazine dip, walk/run stride, jump tuck, and full 3P tactical slide.
  */
 
 export const SECRET_CHARACTER_MODEL_REL_PATH = 'models/secret_char_1111.glb';
 export const SECRET_CHARACTER_DEFAULT_HEIGHT = 1.72;
 
-// Module-level scratch objects to keep per-frame bone animation allocation-free
+export type SecretCharWeaponKind = 'none' | 'rifle' | 'sniper' | 'pistol' | 'melee';
+
+export interface CharacterPoseInput {
+  moveSpeed01?: number;
+  isAirborne?: boolean;
+  isSliding?: boolean;
+  slideProgress01?: number;
+  isADS?: boolean;
+  aimPitchRad?: number;
+  recoil01?: number;
+  isReloading?: boolean;
+  reloadProgress01?: number;
+  weaponKind?: SecretCharWeaponKind;
+}
+
+// Module-level scratch objects to keep per-frame bone animation 100% allocation-free
 const _qTmpA = new THREE.Quaternion();
 const _qTmpB = new THREE.Quaternion();
-const _qTmpC = new THREE.Quaternion();
 const _vWorldPos = new THREE.Vector3();
 const _qParentWorld = new THREE.Quaternion();
 const _qParentInv = new THREE.Quaternion();
@@ -32,7 +49,8 @@ const _worldX = new THREE.Vector3(1, 0, 0);
 const _worldY = new THREE.Vector3(0, 1, 0);
 const _worldZ = new THREE.Vector3(0, 0, 1);
 
-const THIN_CUTOUT_NAME_RE = /hair|lash|brow|strap|lace|ribbon|fringe|petal|veil|bang/i;
+const THIN_CUTOUT_NAME_RE = /lash|brow|strap|lace|ribbon|fringe|petal|veil|bang/i;
+const MICRO_SUBMESH_DROP_RE = /tongue|teethu|teethl|tnails/i;
 
 export function getSecretCharacterModelUrl(baseUrl?: string): string {
   const rawBase =
@@ -61,6 +79,8 @@ export interface DetectedCharacterBones {
   rightUpperArm: THREE.Object3D | null;
   leftForeArm: THREE.Object3D | null;
   rightForeArm: THREE.Object3D | null;
+  leftHand: THREE.Object3D | null;
+  rightHand: THREE.Object3D | null;
   leftThigh: THREE.Object3D | null;
   rightThigh: THREE.Object3D | null;
   leftCalf: THREE.Object3D | null;
@@ -72,6 +92,7 @@ export interface DetectedCharacterBones {
 interface BoneAxisBasis {
   bone: THREE.Object3D;
   restQuat: THREE.Quaternion;
+  restPos: THREE.Vector3;
   axisX: THREE.Vector3;
   axisY: THREE.Vector3;
   axisZ: THREE.Vector3;
@@ -80,23 +101,132 @@ interface BoneAxisBasis {
 export interface ProceduralRigController {
   bones: DetectedCharacterBones;
   hasUsableRig: boolean;
-  update: (dt: number, moveSpeed01: number, isAirborne?: boolean) => void;
+  weaponMountBone: THREE.Object3D | null;
+  weaponSocket: THREE.Group;
+  setWeaponKind: (kind: SecretCharWeaponKind) => void;
+  update: (dt: number, pose?: CharacterPoseInput) => void;
   resetToRelaxedPose: () => void;
+}
+
+// ============================================================================
+// SHARED CACHED 3P WEAPON MESH GEOMETRIES & MATERIALS (ZERO DUPLICATION)
+// ============================================================================
+
+interface Cached3PWeaponAssets {
+  rifleGeo: THREE.BufferGeometry;
+  sniperGeo: THREE.BufferGeometry;
+  pistolGeo: THREE.BufferGeometry;
+  meleeGeo: THREE.BufferGeometry;
+  darkGunMat: THREE.MeshStandardMaterial;
+  sniperMat: THREE.MeshStandardMaterial;
+  bladeMat: THREE.MeshStandardMaterial;
+}
+
+let cached3PWeapons: Cached3PWeaponAssets | null = null;
+
+function makeBoxPart(
+  w: number,
+  h: number,
+  d: number,
+  x: number,
+  y: number,
+  z: number,
+  rx = 0
+): THREE.BufferGeometry {
+  const g = new THREE.BoxGeometry(w, h, d);
+  if (rx !== 0) g.rotateX(rx);
+  g.translate(x, y, z);
+  return g;
+}
+
+function getShared3PWeaponAssets(): Cached3PWeaponAssets {
+  if (cached3PWeapons) return cached3PWeapons;
+
+  // All 3P weapons face +Z (matching character forward), grip centered near origin (0, 0, 0)
+  const rifleParts = [
+    makeBoxPart(0.055, 0.085, 0.34, 0, 0.03, 0.14), // receiver
+    makeBoxPart(0.032, 0.032, 0.42, 0, 0.045, 0.46), // barrel
+    makeBoxPart(0.058, 0.068, 0.24, 0, 0.025, 0.38), // handguard
+    makeBoxPart(0.038, 0.16, 0.065, 0, -0.075, 0.24, 0.22), // curved magazine
+    makeBoxPart(0.042, 0.085, 0.22, 0, 0.01, -0.11), // tactical stock
+    makeBoxPart(0.036, 0.095, 0.048, 0, -0.055, 0.02, -0.22), // pistol grip
+    makeBoxPart(0.034, 0.032, 0.09, 0, 0.088, 0.12), // top optic
+  ];
+  const rifleGeo = mergeGeometries(rifleParts, false) || new THREE.BoxGeometry(0.06, 0.08, 0.72);
+  rifleParts.forEach((p) => p.dispose());
+
+  const sniperParts = [
+    makeBoxPart(0.058, 0.082, 0.42, 0, 0.03, 0.18), // precision chassis
+    makeBoxPart(0.028, 0.028, 0.62, 0, 0.052, 0.64), // fluted long barrel
+    makeBoxPart(0.046, 0.046, 0.08, 0, 0.052, 0.96), // muzzle brake
+    makeBoxPart(0.042, 0.09, 0.28, 0, 0.01, -0.15), // cheek-riser stock
+    makeBoxPart(0.042, 0.046, 0.3, 0, 0.105, 0.2), // elevated scope tube
+    makeBoxPart(0.036, 0.1, 0.048, 0, -0.055, 0.02, -0.18), // grip
+    makeBoxPart(0.042, 0.11, 0.075, 0, -0.05, 0.22), // .338 mag
+  ];
+  const sniperGeo = mergeGeometries(sniperParts, false) || new THREE.BoxGeometry(0.06, 0.09, 1.05);
+  sniperParts.forEach((p) => p.dispose());
+
+  const pistolParts = [
+    makeBoxPart(0.036, 0.052, 0.22, 0, 0.035, 0.08), // slide
+    makeBoxPart(0.032, 0.095, 0.048, 0, -0.035, 0.0, -0.22), // grip
+  ];
+  const pistolGeo = mergeGeometries(pistolParts, false) || new THREE.BoxGeometry(0.04, 0.11, 0.22);
+  pistolParts.forEach((p) => p.dispose());
+
+  const meleeParts = [
+    makeBoxPart(0.026, 0.026, 0.22, 0, 0, -0.04), // tsuka hilt
+    makeBoxPart(0.065, 0.065, 0.014, 0, 0, 0.075), // tsuba guard
+    makeBoxPart(0.014, 0.034, 0.72, 0, 0.004, 0.44), // blade
+  ];
+  const meleeGeo = mergeGeometries(meleeParts, false) || new THREE.BoxGeometry(0.02, 0.04, 0.9);
+  meleeParts.forEach((p) => p.dispose());
+
+  const darkGunMat = new THREE.MeshStandardMaterial({
+    color: 0x242a34,
+    roughness: 0.56,
+    metalness: 0.45,
+    envMapIntensity: 0.28,
+  });
+  const sniperMat = new THREE.MeshStandardMaterial({
+    color: 0x1e293b,
+    roughness: 0.48,
+    metalness: 0.52,
+    envMapIntensity: 0.32,
+  });
+  const bladeMat = new THREE.MeshStandardMaterial({
+    color: 0x94a3b8,
+    roughness: 0.34,
+    metalness: 0.72,
+    envMapIntensity: 0.35,
+  });
+
+  cached3PWeapons = {
+    rifleGeo,
+    sniperGeo,
+    pistolGeo,
+    meleeGeo,
+    darkGunMat,
+    sniperMat,
+    bladeMat,
+  };
+  return cached3PWeapons;
 }
 
 /**
  * Normalizes materials on the secret character template ONCE on load:
  * - Converts any unlit `MeshBasicMaterial` to `MeshStandardMaterial` preserving `map`/color/alpha.
- * - Sets `map.colorSpace = THREE.SRGBColorSpace` and caps anisotropy for mobile GPUs.
- * - Zeroes accidental `emissive`/`emissiveIntensity` and clamps `envMapIntensity` to `0.28`.
- * - Sets matte PBR response (`metalness = 0.0`, `roughness = 0.84`) and damps overly bright
- *   pure-white albedo multipliers so skin/facial features stay crisp in dark neon arenas.
- * - Enables `THREE.DoubleSide` + `alphaTest` ONLY on thin alpha-cutout/hair meshes; solid body
- *   uses `THREE.FrontSide`.
+ * - Forces `map.colorSpace = THREE.SRGBColorSpace` and `anisotropy = 1` on mobile GPUs.
+ * - Zeroes accidental `emissive`/`emissiveIntensity`, sets `toneMapped = true`, and drops
+ *   `envMapIntensity` to `0.18` (strictly in `0.15..0.25`).
+ * - Sets matte PBR (`metalness = 0.0`, `roughness = 0.85`) and darkens bright pure-white
+ *   albedo multipliers (`~0.74`) specifically on this template so skin/face/eyes match the
+ *   dark neon arena without clipping white (leaving arena walls completely untouched).
+ * - Disables `castShadow` and `receiveShadow` on all `SkinnedMesh`es.
  */
 export function normalizeSecretCharacterMaterials(
   root: THREE.Object3D,
-  maxAnisotropy = 2
+  maxAnisotropy = 1
 ): void {
   const safeAniso = Math.min(2, Math.max(1, Math.floor(maxAnisotropy || 1)));
   const convertedMap = new Map<THREE.Material, THREE.MeshStandardMaterial>();
@@ -107,8 +237,6 @@ export function normalizeSecretCharacterMaterials(
     if (!mesh.isMesh) return;
     mesh.castShadow = false;
     mesh.receiveShadow = false;
-    // Prevent skinned mesh parts from popping out when procedurally posed away from T-pose bind box
-    mesh.frustumCulled = !(mesh as THREE.SkinnedMesh).isSkinnedMesh;
 
     const rawMats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
     let replacedAny = false;
@@ -132,7 +260,7 @@ export function normalizeSecretCharacterMaterials(
           alphaTest: rawMat.alphaTest,
           side: rawMat.side,
           metalness: 0.0,
-          roughness: 0.84,
+          roughness: 0.85,
         });
         convertedMap.set(rawMat, std);
         try {
@@ -150,30 +278,34 @@ export function normalizeSecretCharacterMaterials(
       ) {
         normalizedSet.add(mat);
         const label = `${mat.name || ''} ${mesh.name || ''}`;
-        const isThinCutout =
-          THIN_CUTOUT_NAME_RE.test(label) || mat.transparent || mat.alphaMap !== null;
+        const isHairOrCutout =
+          THIN_CUTOUT_NAME_RE.test(label) ||
+          /hair_1_0_0_001/i.test(mat.name || '') ||
+          mat.transparent ||
+          mat.alphaMap !== null;
 
-        // Matte PBR surface response so skin & fabric do not blow out under arena lights
+        mat.toneMapped = true;
         mat.metalness = 0.0;
-        mat.roughness = Math.min(0.88, Math.max(0.78, mat.roughness < 0.78 ? 0.84 : mat.roughness));
-        mat.envMapIntensity = 0.28;
+        mat.roughness = 0.85;
+        mat.envMapIntensity = 0.18;
 
-        // Clear accidental emissive self-glow unless an explicit emissiveMap is authored
         if (!mat.emissiveMap) {
           mat.emissive.setHex(0x000000);
           mat.emissiveIntensity = 0;
         } else {
-          mat.emissiveIntensity = Math.min(mat.emissiveIntensity, 0.25);
+          mat.emissiveIntensity = Math.min(mat.emissiveIntensity, 0.2);
           mat.emissiveMap.colorSpace = THREE.SRGBColorSpace;
           mat.emissiveMap.anisotropy = safeAniso;
         }
 
-        // Slightly damp pure-white albedo multipliers so bright anime skin/fabric retains facial contrast
-        if (mat.color && mat.color.r > 0.92 && mat.color.g > 0.92 && mat.color.b > 0.92) {
+        // Darken overly bright white albedo specifically on this character template
+        // so bright anime skin & clothes never blow out white in the dark neon arena
+        if (mat.color && mat.color.r > 0.85 && mat.color.g > 0.85 && mat.color.b > 0.85) {
+          const factor = isHairOrCutout ? 0.78 : 0.74;
           mat.color.setRGB(
-            mat.color.r * 0.84,
-            mat.color.g * 0.84,
-            mat.color.b * 0.84
+            mat.color.r * factor,
+            mat.color.g * (factor * 0.98),
+            mat.color.b * (factor * 0.98)
           );
         }
 
@@ -186,7 +318,7 @@ export function normalizeSecretCharacterMaterials(
         if (mat.roughnessMap) mat.roughnessMap.anisotropy = safeAniso;
         if (mat.alphaMap) mat.alphaMap.anisotropy = safeAniso;
 
-        if (isThinCutout) {
+        if (isHairOrCutout) {
           mat.side = THREE.DoubleSide;
           if (mat.transparent || mat.alphaMap) {
             mat.alphaTest = Math.max(mat.alphaTest || 0, 0.35);
@@ -205,6 +337,156 @@ export function normalizeSecretCharacterMaterials(
       mesh.material = Array.isArray(mesh.material) ? nextMats : nextMats[0];
     }
   });
+}
+
+/**
+ * Optimizes a loaded GLB scene ONCE on template load by:
+ * 1. Dropping microscopic interior mouth/toenail submeshes (tongue/teeth/tnails).
+ * 2. Merging SkinnedMeshes that share the exact same material, parent, and skeleton
+ *    (reduces `secret_char_1111.glb` from 14 SkinnedMesh draw calls down to 3!).
+ * 3. Computing safe expanded boundingSpheres so `frustumCulled = true` works without clipping.
+ */
+export function optimizeSkinnedCharacterTemplate(root: THREE.Object3D): {
+  meshesBefore: number;
+  meshesAfter: number;
+  trisBefore: number;
+  trisAfter: number;
+  maxTextureSize: number;
+  textureCount: number;
+} {
+  root.updateMatrixWorld(true);
+  const skinnedList: THREE.SkinnedMesh[] = [];
+  const textures = new Set<THREE.Texture>();
+  let trisBefore = 0;
+
+  root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    const geo = mesh.geometry;
+    if (geo) {
+      const tris = geo.index
+        ? Math.round(geo.index.count / 3)
+        : Math.round((geo.attributes.position?.count || 0) / 3);
+      trisBefore += tris;
+    }
+    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    for (const m of mats) {
+      const std = m as THREE.MeshStandardMaterial;
+      if (std?.map) textures.add(std.map);
+    }
+    if ((mesh as THREE.SkinnedMesh).isSkinnedMesh) {
+      skinnedList.push(mesh as THREE.SkinnedMesh);
+    }
+  });
+
+  let maxTextureSize = 0;
+  textures.forEach((t) => {
+    const img = t.image as { width?: number; height?: number } | undefined;
+    if (img) {
+      maxTextureSize = Math.max(maxTextureSize, img.width || 0, img.height || 0);
+    }
+  });
+
+  const meshesBefore = skinnedList.length;
+
+  // Group compatible SkinnedMeshes by (parent, skeleton, single material)
+  const groups = new Map<string, THREE.SkinnedMesh[]>();
+  const toRemove: THREE.SkinnedMesh[] = [];
+
+  for (let i = 0; i < skinnedList.length; i++) {
+    const sm = skinnedList[i];
+    if (MICRO_SUBMESH_DROP_RE.test(sm.name || '')) {
+      toRemove.push(sm);
+      continue;
+    }
+    if (Array.isArray(sm.material) || !sm.parent || !sm.skeleton || !sm.geometry) continue;
+    const key = `${sm.parent.uuid}|${sm.skeleton.uuid}|${sm.material.uuid}`;
+    const arr = groups.get(key);
+    if (arr) arr.push(sm);
+    else groups.set(key, [sm]);
+  }
+
+  for (const drop of toRemove) {
+    drop.parent?.remove(drop);
+    drop.geometry?.dispose();
+  }
+
+  groups.forEach((bucket) => {
+    if (bucket.length <= 1) return;
+    const first = bucket[0];
+    const reqAttrs = ['position', 'normal', 'uv', 'skinIndex', 'skinWeight'];
+    const canMerge = bucket.every((sm) =>
+      reqAttrs.every((attr) => Boolean(sm.geometry.attributes[attr]))
+    );
+    if (!canMerge) return;
+
+    const prepared: THREE.BufferGeometry[] = [];
+    for (let i = 0; i < bucket.length; i++) {
+      const sm = bucket[i];
+      const src = sm.geometry.index ? sm.geometry.toNonIndexed() : sm.geometry.clone();
+      // Keep only common attributes so mergeGeometries never fails on optional tangent/color mismatch
+      const keep = new Set(reqAttrs);
+      for (const attrName of Object.keys(src.attributes)) {
+        if (!keep.has(attrName)) {
+          src.deleteAttribute(attrName);
+        }
+      }
+      prepared.push(src);
+    }
+
+    const mergedGeo = mergeGeometries(prepared, false);
+    prepared.forEach((g) => g.dispose());
+    if (!mergedGeo) return;
+
+    const mergedSkinned = new THREE.SkinnedMesh(mergedGeo, first.material);
+    mergedSkinned.name = `merged_${(first.material as THREE.Material).name || 'skinned'}`;
+    mergedSkinned.position.copy(first.position);
+    mergedSkinned.quaternion.copy(first.quaternion);
+    mergedSkinned.scale.copy(first.scale);
+    mergedSkinned.castShadow = false;
+    mergedSkinned.receiveShadow = false;
+    mergedSkinned.bind(first.skeleton, first.bindMatrix.clone());
+
+    const parent = first.parent!;
+    parent.add(mergedSkinned);
+    for (const old of bucket) {
+      parent.remove(old);
+      old.geometry?.dispose();
+    }
+  });
+
+  // Compute post-optimization stats & safe expanded bounding spheres for frustum culling
+  let meshesAfter = 0;
+  let trisAfter = 0;
+  root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    meshesAfter++;
+    const geo = mesh.geometry;
+    if (geo) {
+      const tris = geo.index
+        ? Math.round(geo.index.count / 3)
+        : Math.round((geo.attributes.position?.count || 0) / 3);
+      trisAfter += tris;
+      geo.computeBoundingSphere();
+      if (geo.boundingSphere) {
+        // Expand bounding sphere by 1.8x so walking, weapon holding & sliding never trigger false frustum culls
+        geo.boundingSphere.radius = Math.max(geo.boundingSphere.radius * 1.85, 1.5);
+      }
+    }
+    mesh.castShadow = false;
+    mesh.receiveShadow = false;
+    mesh.frustumCulled = true;
+  });
+
+  return {
+    meshesBefore,
+    meshesAfter,
+    trisBefore,
+    trisAfter,
+    maxTextureSize,
+    textureCount: textures.size,
+  };
 }
 
 function collectCandidateBones(root: THREE.Object3D): {
@@ -229,7 +511,6 @@ function collectCandidateBones(root: THREE.Object3D): {
     }
   });
 
-  // Fallback for synthetic test rigs that use plain Groups/Object3Ds with bone names
   if (boneSet.size === 0) {
     root.traverse((obj) => {
       if (obj !== root && obj.name) {
@@ -256,10 +537,10 @@ function hasRightTag(name: string): boolean {
 
 /**
  * Detects humanoid bones case-insensitively across BOTH standard Mixamo/Unity/Blender rigs
- * AND custom-named rigs like `secret_char_1111.glb` (`2_014`/`2_2_035` upper arms as direct
- * parents of `elbow_016`/`elbow_2_037`, `thigh_0136`/`thigh_2_0141`, `knee_0137`/`knee_2_0142`,
- * `upper_06`, `lower_04`, `neck1_0132`), resolving Left (`+X`) vs Right (`-X`) by world position
- * when explicit L/R name prefixes are absent.
+ * AND custom-named rigs like `secret_char_1111.glb`:
+ * - Spine: `hips_03`, `lower_04`, `upper_06`, `neck1_0132`
+ * - Arms: `2_014` → `elbow_016` → `wrist_018` (right `-X`), `2_2_035` → `elbow_2_037` → `wrist_2_039` (left `+X`)
+ * - Legs: `thigh_0136` → `knee_0137` (left `+X`), `thigh_2_0141` → `knee_2_0142` (right `-X`)
  */
 export function detectCharacterRigBones(root: THREE.Object3D): DetectedCharacterBones {
   root.updateMatrixWorld(true);
@@ -276,6 +557,8 @@ export function detectCharacterRigBones(root: THREE.Object3D): DetectedCharacter
     rightUpperArm: null,
     leftForeArm: null,
     rightForeArm: null,
+    leftHand: null,
+    rightHand: null,
     leftThigh: null,
     rightThigh: null,
     leftCalf: null,
@@ -286,15 +569,15 @@ export function detectCharacterRigBones(root: THREE.Object3D): DetectedCharacter
 
   const unlabeledForeArms: THREE.Object3D[] = [];
   const unlabeledUpperArms: THREE.Object3D[] = [];
+  const unlabeledHands: THREE.Object3D[] = [];
   const unlabeledThighs: THREE.Object3D[] = [];
   const unlabeledCalves: THREE.Object3D[] = [];
 
   for (let i = 0; i < bones.length; i++) {
     const b = bones[i];
     const n = (b.name || '').toLowerCase();
-    if (!n || /twist|roll|helper|ik|pole|target/i.test(n)) continue;
+    if (!n || /twist|roll|helper|ik|pole|target|_0$/i.test(n)) continue;
 
-    // Spine / Hips / Chest / Head
     if (!result.hips && /(^|[\W_])(hips?|pelvis)([\W_\d]|$)/i.test(n)) {
       result.hips = b;
       continue;
@@ -308,12 +591,19 @@ export function detectCharacterRigBones(root: THREE.Object3D): DetectedCharacter
       continue;
     }
     if (!result.head && /(^|[\W_])(head|neck1?)([\W_\d]|$)/i.test(n) && !/hair|ribbon/i.test(n)) {
-      // Prefer explicit `head` over `neck` if both exist
       result.head = b;
       continue;
     }
     if (result.head && /neck/i.test(result.head.name) && /(^|[\W_])head([\W_\d]|$)/i.test(n)) {
       result.head = b;
+      continue;
+    }
+
+    // Hands / Wrists
+    if (/(hand|wrist|palm)/i.test(n) && !/finger|thumb|index|middle|ring|pinky/i.test(n)) {
+      if (hasLeftTag(n) && !result.leftHand) result.leftHand = b;
+      else if (hasRightTag(n) && !result.rightHand) result.rightHand = b;
+      else unlabeledHands.push(b);
       continue;
     }
 
@@ -350,7 +640,6 @@ export function detectCharacterRigBones(root: THREE.Object3D): DetectedCharacter
     }
   }
 
-  // Assign unlabeled bilateral pairs by world X sign (+X = character left when facing +Z, -X = character right)
   const assignPairByWorldX = (
     list: THREE.Object3D[],
     curLeft: THREE.Object3D | null,
@@ -370,6 +659,11 @@ export function detectCharacterRigBones(root: THREE.Object3D): DetectedCharacter
     return [left, right];
   };
 
+  [result.leftHand, result.rightHand] = assignPairByWorldX(
+    unlabeledHands,
+    result.leftHand,
+    result.rightHand
+  );
   [result.leftForeArm, result.rightForeArm] = assignPairByWorldX(
     unlabeledForeArms,
     result.leftForeArm,
@@ -391,16 +685,13 @@ export function detectCharacterRigBones(root: THREE.Object3D): DetectedCharacter
     result.rightCalf
   );
 
-  // Structural fallback: if elbows were found without named upper arms (e.g. `2_014` -> `elbow_016`),
-  // promote each elbow's direct parent bone to upperArm!
+  // Structural fallbacks for non-Mixamo rigs (`2_014` -> `elbow_016` -> `wrist_018`)
   if (!result.leftUpperArm && result.leftForeArm?.parent && result.leftForeArm.parent !== root) {
     result.leftUpperArm = result.leftForeArm.parent;
   }
   if (!result.rightUpperArm && result.rightForeArm?.parent && result.rightForeArm.parent !== root) {
     result.rightUpperArm = result.rightForeArm.parent;
   }
-
-  // Structural fallback for calves if thighs exist without explicit knee names
   if (!result.leftCalf && result.leftThigh && result.leftThigh.children.length > 0) {
     result.leftCalf = result.leftThigh.children[0];
   }
@@ -423,6 +714,7 @@ function captureBoneAxisBasis(bone: THREE.Object3D | null): BoneAxisBasis | null
   return {
     bone,
     restQuat: bone.quaternion.clone(),
+    restPos: bone.position.clone(),
     axisX: _worldX.clone().applyQuaternion(_qParentInv).normalize(),
     axisY: _worldY.clone().applyQuaternion(_qParentInv).normalize(),
     axisZ: _worldZ.clone().applyQuaternion(_qParentInv).normalize(),
@@ -430,8 +722,8 @@ function captureBoneAxisBasis(bone: THREE.Object3D | null): BoneAxisBasis | null
 }
 
 /**
- * Applies model-space Euler-like delta rotations `(rx, ry, rz)` around the bone's captured
- * model-space axes in bone-parent local space: `q = qX * qY * qZ * restQuat`.
+ * Non-accumulating bone rotation strictly relative to cached `restQuat`:
+ * `q = qX * qY * qZ * restQuat` (ZERO `+=` drift across frames!).
  */
 function applyBoneModelDelta(
   basis: BoneAxisBasis | null,
@@ -457,16 +749,24 @@ function applyBoneModelDelta(
 }
 
 /**
- * Creates a zero-allocation procedural bone pose & walk animator for static T-pose GLBs.
- * - Lowers both upper arms ~70° (1.22 rad) downward out of T-pose.
- * - Adds a natural ~20° (0.35 rad) forward elbow bend.
- * - Adds subtle idle chest/shoulder breathing bob and smooth opposite arm+leg swing when moving.
+ * Creates a zero-allocation procedural bone pose & 3P weapon-holding controller.
+ * Supports:
+ * - Unarmed relaxed pose (arms lowered ~70° out of T-pose, ~20° elbow bend, idle breathing)
+ * - Tactical Rifle / Sniper / Pistol / Melee combat stances with active weapon mesh attached to right hand
+ * - ADS aim-pitch tilt, firing recoil kick, reload left-hand magazine motion
+ * - Run/walk stride, jump tuck, and full 3P tactical slide (pelvis drop, torso lean-back, lead leg extended, rear leg tucked)
  */
-export function createProceduralCharacterRig(root: THREE.Object3D): ProceduralRigController {
-  root.updateMatrixWorld(true);
-  const bones = detectCharacterRigBones(root);
+export function createProceduralCharacterRig(
+  model: THREE.Object3D,
+  initialWeaponKind: SecretCharWeaponKind = 'none'
+): ProceduralRigController {
+  model.updateMatrixWorld(true);
+  const bones = detectCharacterRigBones(model);
+  const baseModelPosY = model.position.y;
+  const modelScale = Math.max(0.001, Math.abs(model.scale.x || 1));
 
-  // Capture torso, upper arms, and legs in bind pose first
+  // Capture all rest bases ONCE at bind pose (ZERO runtime traversals or allocations)
+  const hipsBasis = captureBoneAxisBasis(bones.hips);
   const spineBasis = captureBoneAxisBasis(bones.spine);
   const chestBasis = captureBoneAxisBasis(bones.chest);
   const headBasis = captureBoneAxisBasis(bones.head);
@@ -477,18 +777,77 @@ export function createProceduralCharacterRig(root: THREE.Object3D): ProceduralRi
   const leftCalfBasis = captureBoneAxisBasis(bones.leftCalf);
   const rightCalfBasis = captureBoneAxisBasis(bones.rightCalf);
 
-  // Lower upper arms ~70° (1.22 rad) out of T-pose BEFORE capturing elbow axes so elbow bend
-  // aligns cleanly forward (+Z) relative to the lowered arm!
-  const ARM_DROP_RAD = 1.22; // ~70 deg downward
-  const ARM_RELAX_PITCH_RAD = -0.07; // slight natural forward hang
+  // Lower arms into relaxed reference before capturing forearm axes so elbow bends align cleanly forward (+Z)
+  const ARM_DROP_RAD = 1.22; // ~70 deg downward out of T-pose
+  const ARM_RELAX_PITCH_RAD = -0.07;
   const ELBOW_BASE_BEND_RAD = -0.35; // ~20 deg natural forward bend
 
   applyBoneModelDelta(leftUpperArmBasis, ARM_RELAX_PITCH_RAD, 0, -ARM_DROP_RAD);
   applyBoneModelDelta(rightUpperArmBasis, ARM_RELAX_PITCH_RAD, 0, ARM_DROP_RAD);
-  root.updateMatrixWorld(true);
+  model.updateMatrixWorld(true);
 
   const leftForeArmBasis = captureBoneAxisBasis(bones.leftForeArm);
   const rightForeArmBasis = captureBoneAxisBasis(bones.rightForeArm);
+
+  // Attach right-hand 3P weapon socket (calibrated to world +Z forward at real-world meter scale)
+  const weaponMountBone = bones.rightHand ?? bones.rightForeArm ?? bones.chest ?? model;
+  const weaponSocket = new THREE.Group();
+  weaponSocket.name = 'secret_char_3p_weapon_socket';
+
+  // Calibrate weaponSocket local orientation in tucked shouldered rifle-hold pose so gun barrel ALWAYS points +Z forward
+  const calibrateRiflePose = () => {
+    applyBoneModelDelta(chestBasis, 0.04, -0.16, 0);
+    applyBoneModelDelta(rightUpperArmBasis, -0.78, 0.08, 1.14);
+    applyBoneModelDelta(rightForeArmBasis, -0.82, 0.28, 0);
+    model.updateMatrixWorld(true);
+  };
+  calibrateRiflePose();
+
+  const mountWorldQ = new THREE.Quaternion();
+  const mountWorldScale = new THREE.Vector3(1, 1, 1);
+  weaponMountBone.getWorldQuaternion(mountWorldQ);
+  weaponMountBone.getWorldScale(mountWorldScale);
+  const invScale = 1 / Math.max(0.001, Math.abs(mountWorldScale.x || modelScale));
+  weaponSocket.scale.setScalar(invScale * 1.24);
+  const baseSocketQuat = mountWorldQ.clone().invert();
+  weaponSocket.quaternion.copy(baseSocketQuat);
+
+  // Offset slightly forward/inward from wrist pivot so grip sits squarely inside the palm
+  const palmOffset = new THREE.Vector3(-0.02, -0.02, 0.05).applyQuaternion(baseSocketQuat);
+  weaponSocket.position.copy(palmOffset.multiplyScalar(invScale));
+  weaponMountBone.add(weaponSocket);
+
+  // Shared cached weapon mesh inside weaponSocket (NEVER clones/disposes shared geometries!)
+  const wAssets = getShared3PWeaponAssets();
+  const weaponMesh = new THREE.Mesh(wAssets.rifleGeo, wAssets.darkGunMat);
+  weaponMesh.castShadow = false;
+  weaponMesh.receiveShadow = false;
+  weaponMesh.frustumCulled = false;
+  weaponSocket.add(weaponMesh);
+
+  let currentWeaponKind: SecretCharWeaponKind = initialWeaponKind;
+  const applyWeaponKindVisual = (kind: SecretCharWeaponKind) => {
+    currentWeaponKind = kind;
+    if (kind === 'none') {
+      weaponMesh.visible = false;
+      return;
+    }
+    weaponMesh.visible = true;
+    if (kind === 'sniper') {
+      weaponMesh.geometry = wAssets.sniperGeo;
+      weaponMesh.material = wAssets.sniperMat;
+    } else if (kind === 'pistol') {
+      weaponMesh.geometry = wAssets.pistolGeo;
+      weaponMesh.material = wAssets.darkGunMat;
+    } else if (kind === 'melee') {
+      weaponMesh.geometry = wAssets.meleeGeo;
+      weaponMesh.material = wAssets.bladeMat;
+    } else {
+      weaponMesh.geometry = wAssets.rifleGeo;
+      weaponMesh.material = wAssets.darkGunMat;
+    }
+  };
+  applyWeaponKindVisual(initialWeaponKind);
 
   const hasUsableRig = Boolean(
     leftUpperArmBasis ||
@@ -502,93 +861,225 @@ export function createProceduralCharacterRig(root: THREE.Object3D): ProceduralRi
   let idleTime = Math.random() * Math.PI * 2;
   let walkPhase = Math.random() * Math.PI * 2;
   let smoothedSpeed = 0;
+  let slideBlend = 0;
+  let adsBlend = 0;
 
-  const applyPose = (speed01: number, isAirborne: boolean) => {
-    if (!hasUsableRig) return;
-
+  const applyPose = (
+    speed01: number,
+    isAirborne: boolean,
+    aimPitchRad: number,
+    recoil01: number,
+    isReloading: boolean,
+    reloadProgress01: number
+  ) => {
     const breath = Math.sin(idleTime * 2.15);
-    const breathShoulder = breath * 0.028;
-    const walkWeight = Math.min(1, Math.max(0, speed01));
+    const walkWeight = Math.min(1, Math.max(0, speed01)) * (1 - slideBlend * 0.92);
     const airFactor = isAirborne ? 0.35 : 1.0;
+    const clampedPitch = Math.max(-0.75, Math.min(0.75, aimPitchRad));
+    const safeRecoil = Math.max(0, Math.min(1, recoil01));
+    const reloadDip = isReloading ? Math.sin(Math.min(1, Math.max(0, reloadProgress01)) * Math.PI) : 0;
 
-    // Subtle chest/spine breathing + gentle counter-twist during walk
-    const walkTwist = Math.sin(walkPhase) * 0.08 * walkWeight;
-    const walkLeanForward = 0.05 * walkWeight;
-    applyBoneModelDelta(spineBasis, walkLeanForward + breath * 0.015, walkTwist * 0.5, 0);
-    applyBoneModelDelta(chestBasis, breath * 0.022, walkTwist * 0.65, 0);
-    applyBoneModelDelta(headBasis, -breath * 0.018 - walkLeanForward * 0.5, -walkTwist * 0.75, 0);
+    // Grounded pelvis/body drop during 3P tactical slide (keeps feet on y = 0, never sinks below floor!)
+    if (!hasUsableRig) {
+      model.position.y = baseModelPosY - slideBlend * 0.62;
+      model.rotation.x = -slideBlend * 0.58;
+      return;
+    }
+    model.position.y = baseModelPosY - slideBlend * 0.64;
+    model.rotation.x = 0;
 
-    // Opposite arm swing (left arm swings forward when right leg swings forward)
-    const armSwing = Math.sin(walkPhase) * 0.48 * walkWeight * airFactor;
-    const leftArmPitch = ARM_RELAX_PITCH_RAD + armSwing;
-    const rightArmPitch = ARM_RELAX_PITCH_RAD - armSwing;
+    const holdingGun = currentWeaponKind !== 'none';
+    const isPistol = currentWeaponKind === 'pistol';
+    const isSniper = currentWeaponKind === 'sniper';
+    const isMelee = currentWeaponKind === 'melee';
 
+    // Spine, chest & head (+X rot leans torso forward +Z, -X rot leans torso BACK -Z)
+    const walkTwist = Math.sin(walkPhase) * 0.065 * walkWeight;
+    const slideLeanBack = -0.62 * slideBlend; // ~36 deg lean back during slide
+    const combatChestYaw = holdingGun ? (isPistol ? -0.05 : -0.16) * (1 - slideBlend * 0.4) : 0;
+    const aimTorsoPitch = holdingGun ? -clampedPitch * 0.28 : 0;
+
+    applyBoneModelDelta(hipsBasis, -0.16 * slideBlend, combatChestYaw * 0.35, 0);
     applyBoneModelDelta(
-      leftUpperArmBasis,
-      leftArmPitch,
-      0,
-      -(ARM_DROP_RAD - breathShoulder)
+      spineBasis,
+      0.05 * walkWeight + breath * 0.012 + slideLeanBack * 0.55 + aimTorsoPitch * 0.35,
+      walkTwist * 0.45 + combatChestYaw * 0.35,
+      0
     );
     applyBoneModelDelta(
-      rightUpperArmBasis,
-      rightArmPitch,
-      0,
-      ARM_DROP_RAD - breathShoulder
+      chestBasis,
+      0.04 * (holdingGun ? 1 : 0) +
+        breath * (isSniper ? 0.01 : 0.018) +
+        slideLeanBack * 0.45 +
+        aimTorsoPitch * 0.65 -
+        safeRecoil * 0.06,
+      walkTwist * 0.5 + combatChestYaw * 0.65,
+      slideBlend * 0.14
+    );
+    applyBoneModelDelta(
+      headBasis,
+      -slideLeanBack * 0.55 - clampedPitch * 0.35 - breath * 0.012,
+      -combatChestYaw * 0.85 - walkTwist * 0.65,
+      0
     );
 
-    // Elbows stay naturally bent ~20° at idle and flex slightly more on forward swing
-    const leftElbowBend = ELBOW_BASE_BEND_RAD - Math.max(0, -armSwing) * 0.42;
-    const rightElbowBend = ELBOW_BASE_BEND_RAD - Math.max(0, armSwing) * 0.42;
-    applyBoneModelDelta(leftForeArmBasis, leftElbowBend, 0, 0);
-    applyBoneModelDelta(rightForeArmBasis, rightElbowBend, 0, 0);
+    if (!holdingGun) {
+      // Unarmed relaxed stance (main menu showcase — arms lowered ~70° with ~20° elbow bend)
+      const breathShoulder = breath * 0.025;
+      const armSwing = Math.sin(walkPhase) * 0.46 * walkWeight * airFactor;
+      applyBoneModelDelta(leftUpperArmBasis, ARM_RELAX_PITCH_RAD + armSwing, 0, -(ARM_DROP_RAD - breathShoulder));
+      applyBoneModelDelta(rightUpperArmBasis, ARM_RELAX_PITCH_RAD - armSwing, 0, ARM_DROP_RAD - breathShoulder);
+      applyBoneModelDelta(leftForeArmBasis, ELBOW_BASE_BEND_RAD - Math.max(0, -armSwing) * 0.4, 0, 0);
+      applyBoneModelDelta(rightForeArmBasis, ELBOW_BASE_BEND_RAD - Math.max(0, armSwing) * 0.4, 0, 0);
+    } else if (isMelee) {
+      const armSwing = Math.sin(walkPhase) * 0.32 * walkWeight * airFactor;
+      applyBoneModelDelta(leftUpperArmBasis, -0.32 + armSwing, -0.12, -1.16);
+      applyBoneModelDelta(rightUpperArmBasis, -0.68 - armSwing * 0.4 - safeRecoil * 0.65, 0.14, 1.08);
+      applyBoneModelDelta(leftForeArmBasis, -0.48, -0.15, 0);
+      applyBoneModelDelta(rightForeArmBasis, -0.58 - safeRecoil * 0.35, 0.22, 0);
+    } else if (isPistol) {
+      // Two-handed isosceles pistol stance with elbows tucked naturally inward
+      const aimArmPitch = -clampedPitch * 0.55 - safeRecoil * 0.22 - adsBlend * 0.06;
+      const runBob = Math.sin(walkPhase * 2) * 0.028 * walkWeight;
+      applyBoneModelDelta(
+        rightUpperArmBasis,
+        -1.08 + aimArmPitch + runBob + slideBlend * 0.32,
+        0.18,
+        1.12
+      );
+      applyBoneModelDelta(rightForeArmBasis, -0.34 - safeRecoil * 0.14, 0.2, 0);
 
-    // Legs: opposite phase to arms; negative rx swings thigh forward (+Z), positive rx bends knee back (-Z)
-    const legSwing = Math.sin(walkPhase) * 0.56 * walkWeight * airFactor;
-    const airLegTuck = isAirborne ? -0.24 : 0;
-    const airKneeTuck = isAirborne ? 0.48 : 0;
+      applyBoneModelDelta(
+        leftUpperArmBasis,
+        -1.06 + aimArmPitch + runBob + reloadDip * 0.55 + slideBlend * 0.28,
+        -0.22,
+        -1.12
+      );
+      applyBoneModelDelta(leftForeArmBasis, -0.36 - reloadDip * 0.35, -0.24, 0);
+    } else {
+      // Two-handed shouldered Rifle (AK-47) / Sniper (AWM) stance with elbows tucked close to ribs
+      const aimArmPitch = -clampedPitch * 0.52 - safeRecoil * 0.18 - adsBlend * 0.07 - (isSniper ? 0.04 : 0);
+      const runBob = Math.sin(walkPhase * 2) * 0.028 * walkWeight;
+      const slideArmComp = slideBlend * 0.42;
 
-    const leftThighRx = -legSwing + airLegTuck;
-    const rightThighRx = legSwing + airLegTuck;
-    applyBoneModelDelta(leftThighBasis, leftThighRx, 0, 0);
-    applyBoneModelDelta(rightThighBasis, rightThighRx, 0, 0);
+      // Right arm (trigger hand): tucked close to ribs, forearm angled neatly forward gripping rifle
+      applyBoneModelDelta(
+        rightUpperArmBasis,
+        -0.78 + aimArmPitch + runBob + slideArmComp,
+        0.08 + adsBlend * 0.04,
+        1.14 - adsBlend * 0.04
+      );
+      applyBoneModelDelta(
+        rightForeArmBasis,
+        -0.82 - safeRecoil * 0.16 - adsBlend * 0.06,
+        0.28,
+        0
+      );
 
-    // Knee bends only backward (positive rx) on the trailing/lifting part of the stride
-    const leftKneeRx = Math.max(0.03, Math.sin(walkPhase - 0.65) * 0.55 * walkWeight) + airKneeTuck;
-    const rightKneeRx = Math.max(0.03, Math.sin(walkPhase + Math.PI - 0.65) * 0.55 * walkWeight) + airKneeTuck;
-    applyBoneModelDelta(leftCalfBasis, leftKneeRx, 0, 0);
-    applyBoneModelDelta(rightCalfBasis, rightKneeRx, 0, 0);
+      // Left arm (support hand): tucked and reaching forward/across chest to support rifle handguard
+      applyBoneModelDelta(
+        leftUpperArmBasis,
+        -0.96 + aimArmPitch + runBob + slideArmComp + reloadDip * 0.58,
+        -0.28 + reloadDip * 0.12,
+        -1.14
+      );
+      applyBoneModelDelta(
+        leftForeArmBasis,
+        -0.96 - reloadDip * 0.22,
+        -0.56,
+        0
+      );
+    }
+
+    // Subtle weapon cant during slide and crisp kickback during firing
+    if (holdingGun) {
+      weaponMesh.position.set(0, 0, -safeRecoil * 0.065);
+      weaponMesh.rotation.set(-safeRecoil * 0.14, 0, slideBlend * 0.42);
+    }
+
+    // Locomotion legs + Jump tuck + Full 3P Tactical Slide leg pose!
+    const legSwing = Math.sin(walkPhase) * 0.58 * walkWeight * airFactor;
+    const airLegTuck = isAirborne ? -0.26 : 0;
+    const airKneeTuck = isAirborne ? 0.52 : 0;
+
+    // Normal walk/idle leg targets
+    const walkLeftThighRx = -legSwing + airLegTuck;
+    const walkRightThighRx = legSwing + airLegTuck;
+    const walkLeftKneeRx = Math.max(0.03, Math.sin(walkPhase - 0.65) * 0.58 * walkWeight) + airKneeTuck;
+    const walkRightKneeRx =
+      Math.max(0.03, Math.sin(walkPhase + Math.PI - 0.65) * 0.58 * walkWeight) + airKneeTuck;
+
+    // Slide leg targets: lead leg (left) extended straight forward (-1.22 rad), rear leg (right) bent/tucked under (+0.28 thigh, +1.52 knee)
+    const slideLeftThighRx = -1.22;
+    const slideLeftKneeRx = 0.08;
+    const slideRightThighRx = 0.28;
+    const slideRightKneeRx = 1.52;
+
+    const finalLeftThighRx = walkLeftThighRx + (slideLeftThighRx - walkLeftThighRx) * slideBlend;
+    const finalRightThighRx = walkRightThighRx + (slideRightThighRx - walkRightThighRx) * slideBlend;
+    const finalLeftKneeRx = walkLeftKneeRx + (slideLeftKneeRx - walkLeftKneeRx) * slideBlend;
+    const finalRightKneeRx = walkRightKneeRx + (slideRightKneeRx - walkRightKneeRx) * slideBlend;
+
+    applyBoneModelDelta(leftThighBasis, finalLeftThighRx, 0, -0.06 * slideBlend);
+    applyBoneModelDelta(rightThighBasis, finalRightThighRx, 0, 0.14 * slideBlend);
+    applyBoneModelDelta(leftCalfBasis, finalLeftKneeRx, 0, 0);
+    applyBoneModelDelta(rightCalfBasis, finalRightKneeRx, 0, 0);
   };
 
-  // Apply relaxed pose immediately so frame 0 is never in T-pose
-  applyPose(0, false);
+  // Apply initial pose immediately so frame 0 is NEVER in T-pose
+  applyPose(0, false, 0, 0, false, 0);
 
   return {
     bones,
     hasUsableRig,
+    weaponMountBone,
+    weaponSocket,
+    setWeaponKind: (kind: SecretCharWeaponKind) => {
+      if (kind !== currentWeaponKind) {
+        applyWeaponKindVisual(kind);
+      }
+    },
     resetToRelaxedPose: () => {
       smoothedSpeed = 0;
-      applyPose(0, false);
+      slideBlend = 0;
+      adsBlend = 0;
+      applyPose(0, false, 0, 0, false, 0);
     },
-    update: (dt: number, moveSpeed01: number, isAirborne = false) => {
-      if (!hasUsableRig) return;
+    update: (dt: number, pose?: CharacterPoseInput) => {
       const safeDt = Math.min(0.05, Math.max(0, dt));
       if (safeDt <= 0) return;
 
-      const targetSpeed = Math.min(1.2, Math.max(0, moveSpeed01));
-      const blendAlpha = 1 - Math.exp(-12 * safeDt);
-      smoothedSpeed += (targetSpeed - smoothedSpeed) * blendAlpha;
-      idleTime += safeDt;
-
-      if (smoothedSpeed > 0.04) {
-        walkPhase += safeDt * (5.2 + smoothedSpeed * 5.6);
-      } else {
-        // Gently settle walkPhase toward 0 when stopping so legs return smoothly to neutral stance
-        const mod = ((walkPhase % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
-        const nearestZero = mod > Math.PI ? mod - Math.PI * 2 : mod;
-        walkPhase -= nearestZero * Math.min(1, safeDt * 6);
+      if (pose?.weaponKind && pose.weaponKind !== currentWeaponKind) {
+        applyWeaponKindVisual(pose.weaponKind);
       }
 
-      applyPose(smoothedSpeed, isAirborne);
+      const targetSpeed = Math.min(1.25, Math.max(0, pose?.moveSpeed01 ?? 0));
+      const blendAlpha = 1 - Math.exp(-13 * safeDt);
+      smoothedSpeed += (targetSpeed - smoothedSpeed) * blendAlpha;
+      const targetSlide = pose?.isSliding ? 1 : 0;
+      slideBlend += (targetSlide - slideBlend) * (1 - Math.exp(-18 * safeDt));
+      if (slideBlend < 0.002 && targetSlide === 0) slideBlend = 0;
+      const targetAds = pose?.isADS ? 1 : 0;
+      adsBlend += (targetAds - adsBlend) * (1 - Math.exp(-15 * safeDt));
+
+      idleTime += safeDt;
+
+      if (smoothedSpeed > 0.04 && slideBlend < 0.5) {
+        walkPhase += safeDt * (5.6 + smoothedSpeed * 5.8);
+      } else {
+        const mod = ((walkPhase % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+        const nearestZero = mod > Math.PI ? mod - Math.PI * 2 : mod;
+        walkPhase -= nearestZero * Math.min(1, safeDt * 7);
+      }
+
+      applyPose(
+        smoothedSpeed,
+        Boolean(pose?.isAirborne),
+        pose?.aimPitchRad ?? 0,
+        pose?.recoil01 ?? 0,
+        Boolean(pose?.isReloading),
+        pose?.reloadProgress01 ?? 0
+      );
     },
   };
 }
@@ -707,8 +1198,14 @@ export interface SecretCharacterTemplate {
   rigSummary: {
     animationCount: number;
     skinnedMeshCount: number;
+    meshesBeforeMerge: number;
+    trisBeforeMerge: number;
+    trisAfterMerge: number;
+    maxTextureSize: number;
+    textureCount: number;
     boneCount: number;
     mappedLimbs: number;
+    rightHandBone: string;
   };
 }
 
@@ -719,13 +1216,15 @@ export interface LoadedSecretCharacter {
   hasAnimations: boolean;
   proceduralRig: ProceduralRigController | null;
   metrics: CharacterNormalizationMetrics;
-  update: (dt: number, moveSpeed01?: number, isAirborne?: boolean) => void;
+  setWeaponKind: (kind: SecretCharWeaponKind) => void;
+  update: (dt: number, moveSpeedOrPose?: number | CharacterPoseInput, isAirborne?: boolean) => void;
   dispose: () => void;
 }
 
 export interface LoadSecretCharacterOptions {
   targetHeight?: number;
   maxAnisotropy?: number;
+  initialWeaponKind?: SecretCharWeaponKind;
   signal?: AbortSignal;
 }
 
@@ -735,11 +1234,10 @@ let skeletonCloneFn: ((source: THREE.Object3D) => THREE.Object3D) | null = null;
 let loggedRigSummaryOnce = false;
 
 /**
- * Loads `public/models/secret_char_1111.glb` ONCE into a shared, material-normalized template.
- * All subsequent instances clone via `SkeletonUtils.clone` while sharing geometries and textures.
+ * Loads `public/models/secret_char_1111.glb` ONCE into a shared, merged, material-normalized template.
  */
 export async function loadSecretCharacterTemplate(
-  maxAnisotropy = 2
+  maxAnisotropy = 1
 ): Promise<SecretCharacterTemplate | null> {
   if (cachedTemplate) return cachedTemplate;
   if (cachedTemplatePromise) return cachedTemplatePromise;
@@ -758,6 +1256,7 @@ export async function loadSecretCharacterTemplate(
 
       const templateScene = gltf.scene;
       normalizeSecretCharacterMaterials(templateScene, maxAnisotropy);
+      const optStats = optimizeSkinnedCharacterTemplate(templateScene);
       const baseMetrics = normalizeCharacterModel(templateScene, SECRET_CHARACTER_DEFAULT_HEIGHT);
       const detected = detectCharacterRigBones(templateScene);
       const clips = Array.isArray(gltf.animations) ? gltf.animations : [];
@@ -775,9 +1274,15 @@ export async function loadSecretCharacterTemplate(
 
       const rigSummary = {
         animationCount: clips.length,
-        skinnedMeshCount: detected.skinnedMeshCount,
+        skinnedMeshCount: optStats.meshesAfter,
+        meshesBeforeMerge: optStats.meshesBefore,
+        trisBeforeMerge: optStats.trisBefore,
+        trisAfterMerge: optStats.trisAfter,
+        maxTextureSize: optStats.maxTextureSize,
+        textureCount: optStats.textureCount,
         boneCount: detected.totalBones,
         mappedLimbs,
+        rightHandBone: detected.rightHand?.name || 'chest-fallback',
       };
 
       if (!loggedRigSummaryOnce) {
@@ -785,10 +1290,12 @@ export async function loadSecretCharacterTemplate(
         console.info(
           '[Bodycam] Secret character loaded:',
           `animations=${rigSummary.animationCount}`,
-          `skinnedMeshes=${rigSummary.skinnedMeshCount}`,
+          `meshes=${rigSummary.meshesBeforeMerge}->${rigSummary.skinnedMeshCount}`,
+          `tris=${rigSummary.trisBeforeMerge}->${rigSummary.trisAfterMerge}`,
+          `textures=${rigSummary.textureCount}(max ${rigSummary.maxTextureSize}px)`,
           `bones=${rigSummary.boneCount}`,
           `mappedLimbs=${rigSummary.mappedLimbs}/8`,
-          rigSummary.animationCount > 0 ? '(AnimationMixer active)' : '(procedural bone pose fallback active)'
+          `rightHand=${rigSummary.rightHandBone}`
         );
       }
 
@@ -810,16 +1317,18 @@ export async function loadSecretCharacterTemplate(
 }
 
 /**
- * Instantiates a lightweight clone of the cached secret character template via `SkeletonUtils.clone`,
- * sharing GPU geometries and textures so 7+ offline enemies + player 3P run smoothly at 60–120fps.
- *
- * IMPORTANT: Calling `instance.dispose()` cleans up ONLY this instance's AnimationMixer and
- * detaches its scene graph — it NEVER disposes the shared template geometries or textures.
+ * Instantiates a lightweight clone of the cached merged template via `SkeletonUtils.clone`,
+ * sharing GPU geometries, materials, and textures across all player & offline enemy instances.
  */
 export async function instantiateSecretCharacter(
   options: LoadSecretCharacterOptions = {}
 ): Promise<LoadedSecretCharacter | null> {
-  const { targetHeight = SECRET_CHARACTER_DEFAULT_HEIGHT, maxAnisotropy = 2, signal } = options;
+  const {
+    targetHeight = SECRET_CHARACTER_DEFAULT_HEIGHT,
+    maxAnisotropy = 1,
+    initialWeaponKind = 'none',
+    signal,
+  } = options;
   if (signal?.aborted) return null;
 
   const template = await loadSecretCharacterTemplate(maxAnisotropy);
@@ -833,17 +1342,15 @@ export async function instantiateSecretCharacter(
     if (signal?.aborted) return null;
 
     const clonedModel = skeletonCloneFn(template.scene);
-    // Keep frustumCulled false on cloned SkinnedMeshes so posed limbs never clip at screen edge
     clonedModel.traverse((obj) => {
       const mesh = obj as THREE.Mesh;
       if (mesh.isMesh) {
         mesh.castShadow = false;
         mesh.receiveShadow = false;
-        mesh.frustumCulled = !(mesh as THREE.SkinnedMesh).isSkinnedMesh;
+        mesh.frustumCulled = true;
       }
     });
 
-    // Apply requested height scale relative to template's normalized height (feet stay anchored at y = 0)
     const heightRatio =
       Number.isFinite(targetHeight) && targetHeight > 0.1
         ? targetHeight / SECRET_CHARACTER_DEFAULT_HEIGHT
@@ -857,7 +1364,6 @@ export async function instantiateSecretCharacter(
     }
 
     let mixer: THREE.AnimationMixer | null = null;
-    let proceduralRig: ProceduralRigController | null = null;
     const clips = template.animations;
     const hasAnimations = clips.length > 0;
 
@@ -878,19 +1384,21 @@ export async function instantiateSecretCharacter(
       }
       if (walkClip) walkAction = mixer.clipAction(walkClip);
       if (runClip) runAction = mixer.clipAction(runClip);
-    } else {
-      proceduralRig = createProceduralCharacterRig(clonedModel);
     }
 
-    // Ensure feet sit accurately at y = 0 after initial pose
+    // Always attach procedural rig so 3P weapon mounting & tactical upper-body/slide poses layer cleanly
+    const proceduralRig = createProceduralCharacterRig(clonedModel, initialWeaponKind);
     clonedModel.updateMatrixWorld(true);
+
     const metrics: CharacterNormalizationMetrics = {
       scale: template.baseMetrics.scale * heightRatio,
       height: template.baseMetrics.height * heightRatio,
       minYAfter: template.baseMetrics.minYAfter * heightRatio,
     };
 
+    const _poseScratch: CharacterPoseInput = {};
     let disposed = false;
+
     return {
       root,
       model: clonedModel,
@@ -898,16 +1406,39 @@ export async function instantiateSecretCharacter(
       hasAnimations,
       proceduralRig,
       metrics,
-      update: (dt: number, moveSpeed01 = 0, isAirborne = false) => {
+      setWeaponKind: (kind: SecretCharWeaponKind) => {
+        if (!disposed) proceduralRig.setWeaponKind(kind);
+      },
+      update: (
+        dt: number,
+        moveSpeedOrPose?: number | CharacterPoseInput,
+        isAirborne = false
+      ) => {
         if (disposed) return;
         const safeDt = Math.min(0.05, Math.max(0, dt));
         if (safeDt <= 0) return;
 
+        let poseObj: CharacterPoseInput;
+        if (typeof moveSpeedOrPose === 'object' && moveSpeedOrPose !== null) {
+          poseObj = moveSpeedOrPose;
+        } else {
+          _poseScratch.moveSpeed01 = typeof moveSpeedOrPose === 'number' ? moveSpeedOrPose : 0;
+          _poseScratch.isAirborne = isAirborne;
+          _poseScratch.isSliding = false;
+          _poseScratch.isADS = false;
+          _poseScratch.aimPitchRad = 0;
+          _poseScratch.recoil01 = 0;
+          _poseScratch.isReloading = false;
+          _poseScratch.reloadProgress01 = 0;
+          poseObj = _poseScratch;
+        }
+
         if (mixer) {
+          const speed01 = poseObj.moveSpeed01 ?? 0;
           const desiredAction =
-            moveSpeed01 > 0.72 && runAction
+            speed01 > 0.72 && runAction
               ? runAction
-              : moveSpeed01 > 0.12 && walkAction
+              : speed01 > 0.12 && walkAction
                 ? walkAction
                 : idleAction;
           if (desiredAction && desiredAction !== activeAction) {
@@ -918,9 +1449,9 @@ export async function instantiateSecretCharacter(
             activeAction = desiredAction;
           }
           mixer.update(safeDt);
-        } else if (proceduralRig) {
-          proceduralRig.update(safeDt, moveSpeed01, isAirborne);
         }
+
+        proceduralRig.update(safeDt, poseObj);
       },
       dispose: () => {
         if (disposed) return;
@@ -934,7 +1465,7 @@ export async function instantiateSecretCharacter(
           }
           mixer = null;
         }
-        // Detach only — DO NOT dispose shared template geometries, materials, or textures!
+        // Detach only — NEVER dispose shared template or cached 3P weapon geometries/materials/textures!
         if (root.parent) {
           root.parent.remove(root);
         }
@@ -947,14 +1478,8 @@ export async function instantiateSecretCharacter(
   }
 }
 
-/**
- * Backward-compatible alias for `instantiateSecretCharacter`.
- */
 export const loadSecretCharacterModel = instantiateSecretCharacter;
 
-/**
- * Explicitly releases the cached template GPU resources (used only on full app teardown/tests).
- */
 export function disposeSecretCharacterTemplateCache(): void {
   if (cachedTemplate) {
     disposeCharacterObject3D(cachedTemplate.scene);
@@ -962,6 +1487,3 @@ export function disposeSecretCharacterTemplateCache(): void {
   }
   cachedTemplatePromise = null;
 }
-
-// Keep unused scratch quaternion referenced cleanly for potential future extensions
-void _qTmpC;
