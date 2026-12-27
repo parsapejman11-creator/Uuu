@@ -356,12 +356,23 @@ export function createTpsWeaponRig(initialKind: TpsWeaponKind = 'rifle'): TpsWea
   };
 }
 
+let cachedHolsterAccentMat: THREE.MeshStandardMaterial | null = null;
+
 /**
- * Lightweight holstered back weapon slung diagonally across the character's upper back in 3P.
+ * Lightweight holstered back weapon slung naturally at a diagonal (~42 deg) across the character's
+ * back with subtle matte-metal shading (never bright vertical neon).
  * Reuses shared cached geometries/materials (2 tiny draw calls, zero allocations).
  */
 export function createHolsteredBackWeapon(kind: 'rifle' | 'sniper' = 'sniper'): THREE.Group {
   const cache = getSharedCache();
+  if (!cachedHolsterAccentMat) {
+    cachedHolsterAccentMat = new THREE.MeshStandardMaterial({
+      color: 0x475569,
+      roughness: 0.68,
+      metalness: 0.42,
+      envMapIntensity: 0.2,
+    });
+  }
   const group = new THREE.Group();
   group.name = 'tps_holstered_back_weapon';
 
@@ -371,16 +382,24 @@ export function createHolsteredBackWeapon(kind: 'rifle' | 'sniper' = 'sniper'): 
   );
   const accent = new THREE.Mesh(
     kind === 'sniper' ? cache.sniperAccentGeo : cache.rifleAccentGeo,
-    kind === 'sniper' ? cache.sniperVoidAccentMat : cache.gunRimAccentMat
+    cachedHolsterAccentMat
   );
   body.castShadow = false;
   body.receiveShadow = false;
   accent.castShadow = false;
   accent.receiveShadow = false;
-  group.add(body, accent);
-  // Slung diagonally across upper back / right shoulder blade (barrel up, stock at lower left back)
-  group.position.set(-0.04, 0.04, -0.145);
-  group.rotation.set(-Math.PI * 0.5, 0.06, -0.52);
-  group.scale.setScalar(0.74);
+
+  // Slung naturally at a clean ~42 deg diagonal across the back (centered on torso, never vertical)
+  const sub = new THREE.Group();
+  sub.add(body, accent);
+  // Weapon geometry extends along +Z from -0.25 to +0.90; shift center near (0,0,0) before diagonal rotation
+  sub.position.set(0, 0, -0.22);
+  group.add(sub);
+
+  group.position.set(0.0, 0.03, -0.155);
+  group.rotation.order = 'ZYX';
+  // Tilt barrel diagonally up-left across shoulder blades (~42 deg diagonal in X-Y plane, flush against back)
+  group.rotation.set(-Math.PI * 0.5, 0.04, -0.78);
+  group.scale.setScalar(0.68);
   return group;
 }

@@ -29,6 +29,8 @@ import {
   getSecretCharacterModelUrl,
   normalizeCharacterModel,
   normalizeSecretCharacterMaterials,
+  optimizeSkinnedCharacterTemplate,
+  resolveEmbeddedCharacterClips,
 } from './secretCharacter3d';
 
 test('Secret character code 1111 normalizes ASCII, Persian, Arabic digits and whitespace cleanly', async () => {
@@ -348,4 +350,112 @@ test('Procedural bone detector & animator lowers arms out of T-pose, mounts 3P w
   assert.equal(mixamoDetected.rightForeArm, mRightForeArm);
   assert.equal(mixamoDetected.rightHand, mRightHand);
 });
+
+test('secret_char_1111.glb embeds Walk, Gun_Hold_Idle, Tactical_Slide clips and preserves Morph Targets through optimizer + SkeletonUtils.clone + AnimationMixer', async () => {
+  // 1. Inspect the real deployed GLB JSON chunk directly
+  const repoRoot = path.resolve(import.meta.dirname, '../..');
+  const glbBuf = fs.readFileSync(path.join(repoRoot, 'public/models/secret_char_1111.glb'));
+  const jsonLen = glbBuf.readUInt32LE(12);
+  const gltfJson = JSON.parse(glbBuf.subarray(20, 20 + jsonLen).toString('utf8')) as {
+    animations?: Array<{ name?: string; channels?: Array<{ target?: { path?: string } }> }>;
+    meshes?: Array<{ extras?: { targetNames?: string[] } }>;
+  };
+
+  const animNames = (gltfJson.animations || []).map((a) => a.name || '');
+  assert.ok(animNames.includes('Walk'), `Missing Walk clip, found ${JSON.stringify(animNames)}`);
+  assert.ok(animNames.includes('Gun_Hold_Idle'), `Missing Gun_Hold_Idle clip, found ${JSON.stringify(animNames)}`);
+  assert.ok(animNames.includes('Tactical_Slide'), `Missing Tactical_Slide clip, found ${JSON.stringify(animNames)}`);
+
+  for (const anim of gltfJson.animations || []) {
+    const hasWeightTrack = (anim.channels || []).some((ch) => ch.target?.path === 'weights');
+    assert.equal(hasWeightTrack, true, `Clip ${anim.name} must animate morph target weights`);
+  }
+
+  const allTargetNames = new Set<string>();
+  for (const m of gltfJson.meshes || []) {
+    for (const t of m.extras?.targetNames || []) allTargetNames.add(t);
+  }
+  for (const expected of ['UpperSoft_L', 'UpperSoft_R', 'LowerSoft_L', 'LowerSoft_R']) {
+    assert.ok(allTargetNames.has(expected), `Missing morph target ${expected}`);
+  }
+
+  // 2. Verify resolveEmbeddedCharacterClips matches all 3 clips case-insensitively
+  const dummyClips = animNames.map((name) => new THREE.AnimationClip(name, 3.0, []));
+  const resolved = resolveEmbeddedCharacterClips(dummyClips);
+  assert.equal(resolved.idleClip?.name, 'Gun_Hold_Idle');
+  assert.equal(resolved.walkClip?.name, 'Walk');
+  assert.equal(resolved.slideClip?.name, 'Tactical_Slide');
+
+  // 3. Verify optimizeSkinnedCharacterTemplate NEVER merges morph-target SkinnedMesh (Object_35)
+  // while still merging non-morph siblings sharing the same material
+  const { clone: skeletonClone } = await import('three/examples/jsm/utils/SkeletonUtils.js');
+  const root = new THREE.Group();
+  const bone = new THREE.Bone();
+  bone.name = 'hips_03';
+  root.add(bone);
+  const skeleton = new THREE.Skeleton([bone]);
+  const sharedMat = new THREE.MeshStandardMaterial({ name: 'panty_1_0_0' });
+
+  const makeSkinned = (name: string, withMorphs: boolean) => {
+    const geo = new THREE.BoxGeometry(0.2, 0.2, 0.2);
+    const vCount = geo.attributes.position.count;
+    const skinIdx = new Uint16Array(vCount * 4);
+    const skinWt = new Float32Array(vCount * 4);
+    for (let i = 0; i < vCount; i++) skinWt[i * 4] = 1;
+    geo.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(skinIdx, 4));
+    geo.setAttribute('skinWeight', new THREE.Float32BufferAttribute(skinWt, 4));
+    if (withMorphs) {
+      geo.morphAttributes.position = [
+        geo.attributes.position.clone(),
+        geo.attributes.position.clone(),
+        geo.attributes.position.clone(),
+        geo.attributes.position.clone(),
+      ];
+    }
+    const sm = new THREE.SkinnedMesh(geo, sharedMat);
+    sm.name = name;
+    sm.bind(skeleton);
+    if (withMorphs) {
+      sm.morphTargetDictionary = {
+        UpperSoft_L: 0,
+        UpperSoft_R: 1,
+        LowerSoft_L: 2,
+        LowerSoft_R: 3,
+      };
+      sm.morphTargetInfluences = [0, 0, 0, 0];
+    }
+    return sm;
+  };
+
+  root.add(makeSkinned('Object_35', true), makeSkinned('Object_11', false), makeSkinned('Object_13', false));
+  const stats = optimizeSkinnedCharacterTemplate(root);
+  assert.equal(stats.meshesBefore, 3);
+  assert.equal(stats.meshesAfter, 2, 'Should merge 2 non-morph meshes while preserving Object_35 morph mesh');
+  assert.deepEqual(stats.morphTargetNames, ['UpperSoft_L', 'UpperSoft_R', 'LowerSoft_L', 'LowerSoft_R']);
+
+  // Verify SkeletonUtils.clone + AnimationMixer actively drives Object_35.morphTargetInfluences
+  const cloned = skeletonClone(root);
+  const bodyMesh = cloned.getObjectByName('Object_35') as THREE.SkinnedMesh | undefined;
+  assert.ok(bodyMesh, 'Object_35 must keep its exact node name after optimize + SkeletonUtils.clone');
+  assert.deepEqual(Object.keys(bodyMesh.morphTargetDictionary || {}), [
+    'UpperSoft_L',
+    'UpperSoft_R',
+    'LowerSoft_L',
+    'LowerSoft_R',
+  ]);
+  const track = new THREE.NumberKeyframeTrack(
+    'Object_35.morphTargetInfluences',
+    [0, 0.5],
+    [0, 0, 0, 0, 0.25, -0.3, 0.4, -0.2]
+  );
+  const clip = new THREE.AnimationClip('Walk', 0.5, [track]);
+  const mixer = new THREE.AnimationMixer(cloned);
+  mixer.clipAction(clip).play();
+  mixer.update(0.25);
+  assert.ok(
+    Math.abs((bodyMesh.morphTargetInfluences?.[0] ?? 0) - 0.125) < 0.01,
+    `Expected AnimationMixer to animate Object_35.morphTargetInfluences[0] to ~0.125, got ${bodyMesh.morphTargetInfluences?.[0]}`
+  );
+});
+
 

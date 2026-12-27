@@ -23,8 +23,8 @@ export const TPS_SHOULDER_PIVOT_Y = 1.46;
 export const TPS_SLIDE_PIVOT_Y = 0.84;
 export const TPS_CROUCH_PIVOT_Y = 1.06;
 
-export const TPS_HIP_DISTANCE = 2.85;
-export const TPS_HIP_RIGHT_OFFSET = 0.68;
+export const TPS_HIP_DISTANCE = 3.05;
+export const TPS_HIP_RIGHT_OFFSET = 0.72;
 export const TPS_HIP_UP_OFFSET = 0.26;
 export const TPS_HIP_FOV = 62;
 
@@ -44,8 +44,8 @@ export const TPS_PITCH_MAX_RAD = THREE.MathUtils.degToRad(60);
 export const TPS_WALL_CUSHION_M = 0.22;
 export const TPS_FADE_START_DIST_M = 1.1;
 export const TPS_HIDE_HARD_DIST_M = 0.85;
-/** Vertical bias from shoulder pivot (1.46m -> 1.12m) in hip-fire so feet sit cleanly above bottom HUD bar */
-export const TPS_HIP_CAM_HEIGHT_BIAS = -0.34;
+/** Vertical bias from shoulder pivot (1.46m -> 1.06m) in hip-fire so full silhouette & feet sit comfortably above bottom HUD bar */
+export const TPS_HIP_CAM_HEIGHT_BIAS = -0.4;
 
 export const TPS_CAMERA_SPEC = {
   standardHeight: STANDARD_CHARACTER_HEIGHT,

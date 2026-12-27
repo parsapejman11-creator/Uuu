@@ -553,20 +553,30 @@ export function createTpsCharacterAnimator(
   const weaponRig = createTpsWeaponRig(initialWeaponKind);
   rootContainer.add(weaponRig.root);
 
-  // Attach lightweight holstered secondary weapon diagonally across upper back
+  // Attach lightweight matte holstered secondary weapon diagonally across upper back
+  // Calibrate against chest bind-pose world quaternion so angle stays identical on Y-up AND Z-up rigs!
   let holsteredWeapon: THREE.Group | null = null;
   if (showHolsteredWeapon && initialWeaponKind !== 'none') {
-    holsteredWeapon = createHolsteredBackWeapon(initialWeaponKind === 'sniper' ? 'rifle' : 'sniper');
+    const rawHolster = createHolsteredBackWeapon(initialWeaponKind === 'sniper' ? 'rifle' : 'sniper');
     if (bones.chest) {
+      rootContainer.updateMatrixWorld(true);
       const chestWorldScale = new THREE.Vector3(1, 1, 1);
+      const chestWorldQuat = new THREE.Quaternion();
       bones.chest.getWorldScale(chestWorldScale);
+      bones.chest.getWorldQuaternion(chestWorldQuat);
       const invS = 1 / Math.max(0.001, Math.abs(chestWorldScale.x || 1));
-      holsteredWeapon.scale.multiplyScalar(invS);
-      holsteredWeapon.position.multiplyScalar(invS);
-      bones.chest.add(holsteredWeapon);
+
+      const holsterPivot = new THREE.Group();
+      holsterPivot.name = 'tps_holster_upright_pivot';
+      holsterPivot.quaternion.copy(chestWorldQuat).invert();
+      holsterPivot.scale.setScalar(invS);
+      holsterPivot.add(rawHolster);
+      bones.chest.add(holsterPivot);
+      holsteredWeapon = holsterPivot;
     } else {
-      holsteredWeapon.position.set(0.03, 1.24, -0.17);
-      rootContainer.add(holsteredWeapon);
+      rawHolster.position.set(0.0, 1.24, -0.155);
+      rootContainer.add(rawHolster);
+      holsteredWeapon = rawHolster;
     }
   }
 
