@@ -1,28 +1,20 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { STANDARD_CHARACTER_HEIGHT } from './tpsCamera';
+import {
+  createTpsCharacterAnimator,
+  type TpsAnimationInput,
+  type TpsCharacterAnimator,
+} from './tpsAnimator';
 
 /**
  * High-performance Three.js GLB loader, SkinnedMesh draw-call merger, cached template
- * instancer (`SkeletonUtils.clone`), PBR material normalizer, right-hand 3P weapon mount,
- * and zero-allocation procedural tactical combat/slide rig for `public/models/secret_char_1111.glb`.
- *
- * Mobile FPS & visual guarantees:
- * - Loads `secret_char_1111.glb` ONCE into a shared template.
- * - Drops microscopic interior submeshes (tongue/teeth/toenails) and merges SkinnedMeshes
- *   sharing the same material + skeleton (14 draw calls -> 3 draw calls per character!).
- * - Shares geometries, textures (`anisotropy = 1` on mobile), and normalized matte materials
- *   across all `SkeletonUtils.clone` instances (player + offline enemies).
- * - Disables `castShadow`/`receiveShadow` on all SkinnedMeshes and enables `frustumCulled = true`
- *   with a safe expanded boundingSphere so off-screen characters are culled cleanly.
- * - Caches all bone references, rest quaternions, and weapon mount socket ONCE on clone
- *   (ZERO `getObjectByName`, regex, `.traverse`, or object allocations inside `update()`).
- * - Non-accumulating quaternion poses (always computed from cached `restQuat`) for:
- *   unarmed showcase, rifle/sniper/pistol/melee stances, ADS aim-pitch, firing recoil kick,
- *   reload left-hand magazine dip, walk/run stride, jump tuck, and full 3P tactical slide.
+ * instancer (`SkeletonUtils.clone`), PBR material normalizer, and vector-space 2-bone IK
+ * TPS animator integration for `public/models/secret_char_1111.glb`.
  */
 
 export const SECRET_CHARACTER_MODEL_REL_PATH = 'models/secret_char_1111.glb';
-export const SECRET_CHARACTER_DEFAULT_HEIGHT = 1.72;
+export const SECRET_CHARACTER_DEFAULT_HEIGHT = STANDARD_CHARACTER_HEIGHT;
 
 export type SecretCharWeaponKind = 'none' | 'rifle' | 'sniper' | 'pistol' | 'melee';
 
@@ -67,6 +59,7 @@ export function getSecretCharacterModelUrl(baseUrl?: string): string {
 export interface CharacterNormalizationMetrics {
   scale: number;
   height: number;
+  width: number;
   minYAfter: number;
 }
 
@@ -260,7 +253,7 @@ export function normalizeSecretCharacterMaterials(
           alphaTest: rawMat.alphaTest,
           side: rawMat.side,
           metalness: 0.0,
-          roughness: 0.85,
+          roughness: 0.88,
         });
         convertedMap.set(rawMat, std);
         try {
@@ -286,27 +279,26 @@ export function normalizeSecretCharacterMaterials(
 
         mat.toneMapped = true;
         mat.metalness = 0.0;
-        mat.roughness = 0.85;
-        mat.envMapIntensity = 0.18;
+        mat.roughness = 0.88;
+        mat.envMapIntensity = 0.12;
 
         if (!mat.emissiveMap) {
           mat.emissive.setHex(0x000000);
           mat.emissiveIntensity = 0;
         } else {
-          mat.emissiveIntensity = Math.min(mat.emissiveIntensity, 0.2);
+          mat.emissiveIntensity = Math.min(mat.emissiveIntensity, 0.18);
           mat.emissiveMap.colorSpace = THREE.SRGBColorSpace;
           mat.emissiveMap.anisotropy = safeAniso;
         }
 
-        // Darken overly bright white albedo specifically on this character template
-        // so bright anime skin & clothes never blow out white in the dark neon arena
+        // Gentle warm albedo tint specifically on this character template so skin/face/hair
+        // never clip pure white under the dark neon arena lights (arena walls stay untouched)
         if (mat.color && mat.color.r > 0.85 && mat.color.g > 0.85 && mat.color.b > 0.85) {
-          const factor = isHairOrCutout ? 0.78 : 0.74;
-          mat.color.setRGB(
-            mat.color.r * factor,
-            mat.color.g * (factor * 0.98),
-            mat.color.b * (factor * 0.98)
-          );
+          if (isHairOrCutout) {
+            mat.color.setRGB(mat.color.r * 0.78, mat.color.g * 0.77, mat.color.b * 0.78);
+          } else {
+            mat.color.setRGB(mat.color.r * 0.76, mat.color.g * 0.73, mat.color.b * 0.72);
+          }
         }
 
         if (mat.map) {
@@ -1133,6 +1125,7 @@ export function normalizeCharacterModel(
   return {
     scale,
     height: Number.isFinite(finalSize.y) ? finalSize.y : safeTarget,
+    width: Number.isFinite(finalSize.x) ? finalSize.x : 0.48,
     minYAfter: Number.isFinite(verifyBox.min.y) ? verifyBox.min.y : 0,
   };
 }
@@ -1206,6 +1199,8 @@ export interface SecretCharacterTemplate {
     boneCount: number;
     mappedLimbs: number;
     rightHandBone: string;
+    leftHandBone: string;
+    boneMap: Record<string, string>;
   };
 }
 
@@ -1214,10 +1209,20 @@ export interface LoadedSecretCharacter {
   model: THREE.Object3D;
   mixer: THREE.AnimationMixer | null;
   hasAnimations: boolean;
-  proceduralRig: ProceduralRigController | null;
+  animator: TpsCharacterAnimator;
+  /** Alias kept for backward compatibility with preview & tests */
+  proceduralRig: { hasUsableRig: boolean };
   metrics: CharacterNormalizationMetrics;
   setWeaponKind: (kind: SecretCharWeaponKind) => void;
-  update: (dt: number, moveSpeedOrPose?: number | CharacterPoseInput, isAirborne?: boolean) => void;
+  triggerMuzzleFlash: (durationSec?: number) => void;
+  getMuzzleWorldPos: (out: THREE.Vector3) => THREE.Vector3;
+  getForegripWorldPos: (out: THREE.Vector3) => THREE.Vector3;
+  setOpacity: (opacity: number) => void;
+  update: (
+    dt: number,
+    moveSpeedOrPose?: number | CharacterPoseInput | TpsAnimationInput,
+    isAirborne?: boolean
+  ) => void;
   dispose: () => void;
 }
 
@@ -1225,6 +1230,7 @@ export interface LoadSecretCharacterOptions {
   targetHeight?: number;
   maxAnisotropy?: number;
   initialWeaponKind?: SecretCharWeaponKind;
+  showHolsteredWeapon?: boolean;
   signal?: AbortSignal;
 }
 
@@ -1272,6 +1278,23 @@ export async function loadSecretCharacterTemplate(
         detected.rightCalf,
       ].filter(Boolean).length;
 
+      const boneMap: Record<string, string> = {
+        hips: detected.hips?.name || 'none',
+        spine: detected.spine?.name || 'none',
+        chest: detected.chest?.name || 'none',
+        head: detected.head?.name || 'none',
+        leftUpperArm: detected.leftUpperArm?.name || 'none',
+        leftForeArm: detected.leftForeArm?.name || 'none',
+        leftHand: detected.leftHand?.name || 'none',
+        rightUpperArm: detected.rightUpperArm?.name || 'none',
+        rightForeArm: detected.rightForeArm?.name || 'none',
+        rightHand: detected.rightHand?.name || 'none',
+        leftThigh: detected.leftThigh?.name || 'none',
+        leftCalf: detected.leftCalf?.name || 'none',
+        rightThigh: detected.rightThigh?.name || 'none',
+        rightCalf: detected.rightCalf?.name || 'none',
+      };
+
       const rigSummary = {
         animationCount: clips.length,
         skinnedMeshCount: optStats.meshesAfter,
@@ -1283,19 +1306,24 @@ export async function loadSecretCharacterTemplate(
         boneCount: detected.totalBones,
         mappedLimbs,
         rightHandBone: detected.rightHand?.name || 'chest-fallback',
+        leftHandBone: detected.leftHand?.name || 'none',
+        boneMap,
       };
 
       if (!loggedRigSummaryOnce) {
         loggedRigSummaryOnce = true;
         console.info(
           '[Bodycam] Secret character loaded:',
+          `height=${baseMetrics.height.toFixed(3)}m`,
+          `width=${baseMetrics.width.toFixed(3)}m`,
+          `minY=${baseMetrics.minYAfter.toFixed(4)}m`,
           `animations=${rigSummary.animationCount}`,
           `meshes=${rigSummary.meshesBeforeMerge}->${rigSummary.skinnedMeshCount}`,
           `tris=${rigSummary.trisBeforeMerge}->${rigSummary.trisAfterMerge}`,
           `textures=${rigSummary.textureCount}(max ${rigSummary.maxTextureSize}px)`,
           `bones=${rigSummary.boneCount}`,
           `mappedLimbs=${rigSummary.mappedLimbs}/8`,
-          `rightHand=${rigSummary.rightHandBone}`
+          `boneMap=${JSON.stringify(boneMap)}`
         );
       }
 
@@ -1327,6 +1355,7 @@ export async function instantiateSecretCharacter(
     targetHeight = SECRET_CHARACTER_DEFAULT_HEIGHT,
     maxAnisotropy = 1,
     initialWeaponKind = 'none',
+    showHolsteredWeapon = initialWeaponKind !== 'none',
     signal,
   } = options;
   if (signal?.aborted) return null;
@@ -1342,12 +1371,14 @@ export async function instantiateSecretCharacter(
     if (signal?.aborted) return null;
 
     const clonedModel = skeletonCloneFn(template.scene);
+    const instanceMeshes: THREE.Mesh[] = [];
     clonedModel.traverse((obj) => {
       const mesh = obj as THREE.Mesh;
       if (mesh.isMesh) {
         mesh.castShadow = false;
         mesh.receiveShadow = false;
         mesh.frustumCulled = true;
+        instanceMeshes.push(mesh);
       }
     });
 
@@ -1386,17 +1417,85 @@ export async function instantiateSecretCharacter(
       if (runClip) runAction = mixer.clipAction(runClip);
     }
 
-    // Always attach procedural rig so 3P weapon mounting & tactical upper-body/slide poses layer cleanly
-    const proceduralRig = createProceduralCharacterRig(clonedModel, initialWeaponKind);
+    // Vector-space 2-bone IK TPS animator (BOTH hands on weapon sockets, 8-way stride, full slide!)
+    const animator = createTpsCharacterAnimator(root, clonedModel, {
+      initialWeaponKind,
+      showHolsteredWeapon,
+    });
     clonedModel.updateMatrixWorld(true);
 
     const metrics: CharacterNormalizationMetrics = {
       scale: template.baseMetrics.scale * heightRatio,
       height: template.baseMetrics.height * heightRatio,
+      width: template.baseMetrics.width * heightRatio,
       minYAfter: template.baseMetrics.minYAfter * heightRatio,
     };
 
-    const _poseScratch: CharacterPoseInput = {};
+    // Lazily clone ONLY this instance's material wrappers if anti-clip opacity fade (< 0.99) is ever used
+    // so shared template materials used by enemies are NEVER faded when the player backs into a wall!
+    let clonedFadeMats: Array<{ mat: THREE.MeshStandardMaterial; baseTransparent: boolean }> | null =
+      null;
+    let lastOpacity = 1;
+
+    const setOpacity = (opacity: number) => {
+      const clamped = Math.max(0, Math.min(1, opacity));
+      if (Math.abs(clamped - lastOpacity) < 0.01) return;
+      lastOpacity = clamped;
+      if (clamped < 0.99 && !clonedFadeMats) {
+        clonedFadeMats = [];
+        const mapOldToNew = new Map<THREE.Material, THREE.MeshStandardMaterial>();
+        for (let i = 0; i < instanceMeshes.length; i++) {
+          const mesh = instanceMeshes[i];
+          const srcMats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+          const nextMats = srcMats.map((m) => {
+            if (!(m instanceof THREE.MeshStandardMaterial)) return m;
+            let c = mapOldToNew.get(m);
+            if (!c) {
+              c = m.clone();
+              mapOldToNew.set(m, c);
+              clonedFadeMats!.push({ mat: c, baseTransparent: m.transparent });
+            }
+            return c;
+          });
+          mesh.material = Array.isArray(mesh.material) ? nextMats : nextMats[0];
+        }
+      }
+      if (!clonedFadeMats) return;
+      const needsTrans = clamped < 0.99;
+      for (let i = 0; i < clonedFadeMats.length; i++) {
+        const entry = clonedFadeMats[i];
+        const targetTrans = entry.baseTransparent || needsTrans;
+        if (entry.mat.transparent !== targetTrans) {
+          entry.mat.transparent = targetTrans;
+          entry.mat.needsUpdate = true;
+        }
+        entry.mat.opacity = clamped;
+      }
+    };
+
+    const _tpsInputScratch: TpsAnimationInput = {
+      velX: 0,
+      velY: 0,
+      velZ: 0,
+      charYaw: 0,
+      aimPitchRad: 0,
+      aimWorldPoint: null,
+      onGround: true,
+      isSprinting: false,
+      isCrouching: false,
+      isSliding: false,
+      slideProgress01: 0,
+      isADS: false,
+      recoil01: 0,
+      isReloading: false,
+      reloadProgress01: 0,
+      switchDraw01: 0,
+      hitFlinch01: 0,
+      isDead: false,
+      deathElapsedSec: 0,
+      weaponKind: initialWeaponKind,
+    };
+
     let disposed = false;
 
     return {
@@ -1404,37 +1503,87 @@ export async function instantiateSecretCharacter(
       model: clonedModel,
       mixer,
       hasAnimations,
-      proceduralRig,
+      animator,
+      proceduralRig: { hasUsableRig: animator.hasUsableRig },
       metrics,
       setWeaponKind: (kind: SecretCharWeaponKind) => {
-        if (!disposed) proceduralRig.setWeaponKind(kind);
+        if (!disposed) {
+          _tpsInputScratch.weaponKind = kind;
+          animator.setWeaponKind(kind);
+        }
       },
+      triggerMuzzleFlash: (durationSec?: number) => {
+        if (!disposed) animator.triggerMuzzleFlash(durationSec);
+      },
+      getMuzzleWorldPos: (out: THREE.Vector3) => animator.getMuzzleWorldPos(out),
+      getForegripWorldPos: (out: THREE.Vector3) => animator.getForegripWorldPos(out),
+      setOpacity,
       update: (
         dt: number,
-        moveSpeedOrPose?: number | CharacterPoseInput,
+        moveSpeedOrPose?: number | CharacterPoseInput | TpsAnimationInput,
         isAirborne = false
       ) => {
         if (disposed) return;
         const safeDt = Math.min(0.05, Math.max(0, dt));
         if (safeDt <= 0) return;
 
-        let poseObj: CharacterPoseInput;
-        if (typeof moveSpeedOrPose === 'object' && moveSpeedOrPose !== null) {
-          poseObj = moveSpeedOrPose;
+        let tpsInput: TpsAnimationInput;
+        if (
+          typeof moveSpeedOrPose === 'object' &&
+          moveSpeedOrPose !== null &&
+          'charYaw' in moveSpeedOrPose
+        ) {
+          tpsInput = moveSpeedOrPose as TpsAnimationInput;
+        } else if (typeof moveSpeedOrPose === 'object' && moveSpeedOrPose !== null) {
+          const p = moveSpeedOrPose as CharacterPoseInput;
+          const sp = Math.max(0, p.moveSpeed01 ?? 0) * 5.0;
+          _tpsInputScratch.velX = 0;
+          _tpsInputScratch.velY = p.isAirborne ? 1 : 0;
+          _tpsInputScratch.velZ = sp;
+          _tpsInputScratch.charYaw = 0;
+          _tpsInputScratch.aimPitchRad = p.aimPitchRad ?? 0;
+          _tpsInputScratch.aimWorldPoint = null;
+          _tpsInputScratch.onGround = !p.isAirborne;
+          _tpsInputScratch.isSprinting = sp > 4.2;
+          _tpsInputScratch.isCrouching = false;
+          _tpsInputScratch.isSliding = Boolean(p.isSliding);
+          _tpsInputScratch.slideProgress01 = p.slideProgress01 ?? 0;
+          _tpsInputScratch.isADS = Boolean(p.isADS);
+          _tpsInputScratch.recoil01 = p.recoil01 ?? 0;
+          _tpsInputScratch.isReloading = Boolean(p.isReloading);
+          _tpsInputScratch.reloadProgress01 = p.reloadProgress01 ?? 0;
+          _tpsInputScratch.switchDraw01 = 0;
+          _tpsInputScratch.hitFlinch01 = 0;
+          _tpsInputScratch.isDead = false;
+          _tpsInputScratch.deathElapsedSec = 0;
+          if (p.weaponKind) _tpsInputScratch.weaponKind = p.weaponKind;
+          tpsInput = _tpsInputScratch;
         } else {
-          _poseScratch.moveSpeed01 = typeof moveSpeedOrPose === 'number' ? moveSpeedOrPose : 0;
-          _poseScratch.isAirborne = isAirborne;
-          _poseScratch.isSliding = false;
-          _poseScratch.isADS = false;
-          _poseScratch.aimPitchRad = 0;
-          _poseScratch.recoil01 = 0;
-          _poseScratch.isReloading = false;
-          _poseScratch.reloadProgress01 = 0;
-          poseObj = _poseScratch;
+          const sp = typeof moveSpeedOrPose === 'number' ? Math.max(0, moveSpeedOrPose) * 5.0 : 0;
+          _tpsInputScratch.velX = 0;
+          _tpsInputScratch.velY = isAirborne ? 1 : 0;
+          _tpsInputScratch.velZ = sp;
+          _tpsInputScratch.charYaw = 0;
+          _tpsInputScratch.aimPitchRad = 0;
+          _tpsInputScratch.aimWorldPoint = null;
+          _tpsInputScratch.onGround = !isAirborne;
+          _tpsInputScratch.isSprinting = false;
+          _tpsInputScratch.isCrouching = false;
+          _tpsInputScratch.isSliding = false;
+          _tpsInputScratch.slideProgress01 = 0;
+          _tpsInputScratch.isADS = false;
+          _tpsInputScratch.recoil01 = 0;
+          _tpsInputScratch.isReloading = false;
+          _tpsInputScratch.reloadProgress01 = 0;
+          _tpsInputScratch.switchDraw01 = 0;
+          _tpsInputScratch.hitFlinch01 = 0;
+          _tpsInputScratch.isDead = false;
+          _tpsInputScratch.deathElapsedSec = 0;
+          tpsInput = _tpsInputScratch;
         }
 
         if (mixer) {
-          const speed01 = poseObj.moveSpeed01 ?? 0;
+          const speed01 = Math.hypot(tpsInput.velX, tpsInput.velZ) / 5.0;
           const desiredAction =
             speed01 > 0.72 && runAction
               ? runAction
@@ -1451,11 +1600,22 @@ export async function instantiateSecretCharacter(
           mixer.update(safeDt);
         }
 
-        proceduralRig.update(safeDt, poseObj);
+        animator.update(safeDt, tpsInput);
       },
       dispose: () => {
         if (disposed) return;
         disposed = true;
+        animator.dispose();
+        if (clonedFadeMats) {
+          for (let i = 0; i < clonedFadeMats.length; i++) {
+            try {
+              clonedFadeMats[i].mat.dispose();
+            } catch {
+              // ignore
+            }
+          }
+          clonedFadeMats = null;
+        }
         if (mixer) {
           try {
             mixer.stopAllAction();

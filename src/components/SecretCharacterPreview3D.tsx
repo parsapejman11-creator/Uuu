@@ -148,7 +148,9 @@ export const SecretCharacterPreview3D: React.FC<SecretCharacterPreview3DProps> =
     container.addEventListener('pointercancel', onPointerUp);
 
     void loadSecretCharacterModel({
-      targetHeight: 1.72,
+      targetHeight: 1.75,
+      initialWeaponKind: 'none',
+      showHolsteredWeapon: false,
       maxAnisotropy: handle.maxAnisotropy,
       signal: abortCtrl.signal,
     }).then((result) => {

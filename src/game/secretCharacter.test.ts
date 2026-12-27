@@ -183,8 +183,8 @@ test('normalizeSecretCharacterMaterials fixes overexposed PBR values, converts M
   assert.ok(skinMesh.material instanceof THREE.MeshStandardMaterial);
   const normSkin = skinMesh.material as THREE.MeshStandardMaterial;
   assert.equal(normSkin.metalness, 0);
-  assert.ok(normSkin.roughness >= 0.78 && normSkin.roughness <= 0.88);
-  assert.ok(normSkin.envMapIntensity >= 0.15 && normSkin.envMapIntensity <= 0.25);
+  assert.ok(normSkin.roughness >= 0.78 && normSkin.roughness <= 0.9);
+  assert.ok(normSkin.envMapIntensity >= 0.1 && normSkin.envMapIntensity <= 0.25);
   assert.equal(normSkin.emissiveIntensity, 0);
   assert.equal(normSkin.toneMapped, true);
   assert.ok(normSkin.color.r <= 0.82, `Expected darkened skin albedo <= 0.82, got ${normSkin.color.r}`);

@@ -320,10 +320,23 @@ import {
 } from './game/cosmetics';
 import {
   instantiateSecretCharacter,
-  type CharacterPoseInput,
   type LoadedSecretCharacter,
   type SecretCharWeaponKind,
 } from './game/secretCharacter3d';
+import {
+  STANDARD_CHARACTER_HEIGHT,
+  TPS_CAMERA_SPEC,
+  TPS_PITCH_MAX_RAD,
+  TPS_PITCH_MIN_RAD,
+  createTpsCameraState,
+  measureCharacterScreenFraming,
+  resetTpsCameraState,
+  updateThirdPersonCamera,
+} from './game/tpsCamera';
+import {
+  buildStandardizedDefaultSoldier,
+  type TpsAnimationInput,
+} from './game/tpsAnimator';
 import {
   MYTHIC_M249_EMOTE_ID,
   MYTHIC_M249_PERKS,
@@ -705,10 +718,10 @@ export default function App() {
   const [showClassicSecretCharModal, setShowClassicSecretCharModal] = useState(false);
   const [cameraViewMode, setCameraViewMode] = useState<'1p' | '3p'>(() => {
     try {
-      const saved = window.localStorage.getItem('bodycam_camera_view_v1');
-      return saved === '3p' ? '3p' : '1p';
+      const saved = window.localStorage.getItem('bodycam_camera_view_v2');
+      return saved === '1p' ? '1p' : '3p';
     } catch {
-      return '1p';
+      return '3p';
     }
   });
   const cameraViewModeRef = useRef<'1p' | '3p'>(cameraViewMode);
@@ -2052,7 +2065,7 @@ export default function App() {
     cameraViewModeRef.current = next;
     setCameraViewMode(next);
     try {
-      window.localStorage.setItem('bodycam_camera_view_v1', next);
+      window.localStorage.setItem('bodycam_camera_view_v2', next);
     } catch {
       // ignore storage quota errors
     }
@@ -5616,9 +5629,10 @@ export default function App() {
       e.secretCharAbortCtrl = ctrl;
 
       void instantiateSecretCharacter({
-        targetHeight: 1.76,
+        targetHeight: STANDARD_CHARACTER_HEIGHT,
         maxAnisotropy: isMobileDevice ? 1 : maxAniso,
         initialWeaponKind: 'rifle',
+        showHolsteredWeapon: true,
         signal: ctrl.signal,
       }).then((inst) => {
         if (e.secretCharAbortCtrl === ctrl) {
@@ -6632,7 +6646,13 @@ export default function App() {
       if (!ch) return;
       const w = WEAPONS[currentWeaponIdx];
       const sightMode = getCurrentSightMode();
-      if (!w || !sightMode.showCrosshair) {
+      const tpAdsCrosshair =
+        isThirdPersonActiveNow() &&
+        isADS &&
+        !sightMode.showSniperScope2D &&
+        !sightMode.showEclipseSight2D &&
+        !sightMode.showTempestSight2D;
+      if (!w || (!sightMode.showCrosshair && !tpAdsCrosshair)) {
         if (lastChDisplay !== 'none') {
           lastChDisplay = 'none';
           ch.style.display = 'none';
@@ -6643,12 +6663,13 @@ export default function App() {
         lastChDisplay = 'block';
         ch.style.display = 'block';
       }
-      const nextOp = w.isMelee ? '0.4' : '0.88';
+      const nextOp = w.isMelee ? '0.4' : tpAdsCrosshair ? '0.96' : '0.88';
       if (lastChOpacity !== nextOp) {
         lastChOpacity = nextOp;
         ch.style.opacity = nextOp;
       }
-      const gap = Math.min(26, 8 + crosshairBloom * 135);
+      const baseGap = tpAdsCrosshair ? 3.5 : 8;
+      const gap = Math.min(26, baseGap + crosshairBloom * (tpAdsCrosshair ? 75 : 135));
       const gapQ = Math.round(gap * 20);
       if (gapQ !== lastChGapQ) {
         lastChGapQ = gapQ;
@@ -6941,7 +6962,9 @@ export default function App() {
           w.model.mag.visible = w.mag > 0 || cheatConfigRef.current.infiniteAmmo;
         }
       });
-      localPlayer3pSecretChar?.setWeaponKind(resolveSecretCharWeaponKind(WEAPONS[idx]?.id));
+      const next3pWeaponKind = resolveSecretCharWeaponKind(WEAPONS[idx]?.id);
+      localPlayer3pSecretChar?.setWeaponKind(next3pWeaponKind);
+      localPlayer3pDefaultVisual.animator.setWeaponKind(next3pWeaponKind);
       syncSniperScopeState();
       if (switched) {
         fireCooldown = 0;
@@ -7619,19 +7642,24 @@ export default function App() {
           : isLocalNovaRpgShot
             ? 1.38
             : 1.0;
+      const tpShotActive = isThirdPersonActiveNow();
       muzzleFlashGroup.scale.setScalar(
         animProfile.flashScale * tempestFlashBoost * (0.85 + Math.random() * 0.3)
       );
-      muzzleFlashGroup.visible = !(isADS && w.id === 'sniper') && animProfile.flashScale > 0;
+      muzzleFlashGroup.visible = !tpShotActive && !(isADS && w.id === 'sniper') && animProfile.flashScale > 0;
       muzzleFlashTimer = animProfile.flashDurationSec;
 
-      const worldMuzzle = isThirdPersonActiveNow()
-        ? _worldMuzzle.set(
-            player.pos.x + Math.cos(player.yaw) * 0.28 - Math.sin(player.yaw) * 0.45,
-            player.pos.y + Math.max(1.05, currentEyeHeight * 0.84),
-            player.pos.z - Math.sin(player.yaw) * 0.28 - Math.cos(player.yaw) * 0.45
-          )
-        : _worldMuzzle.copy(w.model.muzzlePos).applyMatrix4(weaponRecoilGroup.matrixWorld);
+      let worldMuzzle: THREE.Vector3;
+      if (tpShotActive) {
+        const active3pAnim =
+          localPlayer3pSecretChar && isLocal3pSecretAvatarAllowed()
+            ? localPlayer3pSecretChar.animator
+            : localPlayer3pDefaultVisual.animator;
+        active3pAnim.triggerMuzzleFlash(Math.max(0.055, animProfile.flashDurationSec));
+        worldMuzzle = active3pAnim.getMuzzleWorldPos(_worldMuzzle);
+      } else {
+        worldMuzzle = _worldMuzzle.copy(w.model.muzzlePos).applyMatrix4(weaponRecoilGroup.matrixWorld);
+      }
       const shotFxCfg = getInfernoFxConfig();
       if (w.id === 'ak47' && localShotCos.ak === LEGENDARY_AK47_ID && !shotFxCfg.disabled) {
         const allow = computeRemainingParticleAllowance(
@@ -7689,6 +7717,7 @@ export default function App() {
         : ((isADS ? w.spreadAds : w.spreadHip) + crosshairBloom * (w.id === 'sniper' && isADS ? 0.04 : 0.32)) * mountFactor;
       const pelletCount = w.pellets || 1;
       const maxRayDist = w.id === 'sniper' || w.id === 'rpg' ? 175 : w.id === 'shotgun' ? 52 : 130;
+      const minShotHitDist = tpShotActive ? Math.max(0.35, tpsCameraState.currentDist - 0.12) : 0;
       const lastEndPoint = _lastEndPoint.copy(camera.position);
       _pendingOnlineHitsScratch.length = 0;
       const shotTargets = fillCombinedRaycastTargets(true);
@@ -7706,8 +7735,14 @@ export default function App() {
         const endPoint = _shotEnd
           .copy(camera.position)
           .addScaledVector(_shotDir, w.id === 'shotgun' ? 45 : w.id === 'sniper' ? 140 : 75);
-        if (hits.length > 0) {
-          const hit = hits[0];
+        let hit: THREE.Intersection | null = null;
+        for (let hi = 0; hi < hits.length; hi++) {
+          if (hits[hi].distance >= minShotHitDist) {
+            hit = hits[hi];
+            break;
+          }
+        }
+        if (hit) {
           endPoint.copy(hit.point);
           if (w.id === 'rpg') {
             // Explosive Splash Damage for RPG-7V (Bots + Online Opponents)
@@ -10341,25 +10376,60 @@ export default function App() {
       setDeferredSkinNoticeFa(null);
     };
 
-    // Third-Person (3P) camera scratch math, frustum culling, and SINGLETON player avatar (zero per-frame allocations)
-    const _tpPivot = new THREE.Vector3();
-    const _tpForward = new THREE.Vector3();
-    const _tpRight = new THREE.Vector3();
-    const _tpDesiredCam = new THREE.Vector3();
-    const _tpRayDir = new THREE.Vector3();
-    const _tpFinalCam = new THREE.Vector3();
-    const _tpSmoothedCam = new THREE.Vector3();
-    const _tpCamRaycaster = new THREE.Raycaster();
-    const _tpCamHitsScratch: THREE.Intersection[] = [];
+    // Third-Person (3P) camera state, frustum culling, and SINGLETON player avatar (zero per-frame allocations)
+    const tpsCameraState = createTpsCameraState();
     const _projScreenMatrix = new THREE.Matrix4();
     const _camFrustum = new THREE.Frustum();
     const _enemyCullSphere = new THREE.Sphere(new THREE.Vector3(), 1.85);
-    const _player3pPoseScratch: CharacterPoseInput = {};
-    const _enemy3pPoseScratch: CharacterPoseInput = {};
+    const _slideSparkPos = new THREE.Vector3();
+    const _player3pTpsInput: TpsAnimationInput = {
+      velX: 0,
+      velY: 0,
+      velZ: 0,
+      charYaw: 0,
+      aimPitchRad: 0,
+      aimWorldPoint: null,
+      onGround: true,
+      isSprinting: false,
+      isCrouching: false,
+      isSliding: false,
+      slideProgress01: 0,
+      isADS: false,
+      recoil01: 0,
+      isReloading: false,
+      reloadProgress01: 0,
+      switchDraw01: 0,
+      hitFlinch01: 0,
+      isDead: false,
+      deathElapsedSec: 0,
+      weaponKind: 'rifle',
+    };
+    const _enemy3pTpsInput: TpsAnimationInput = {
+      velX: 0,
+      velY: 0,
+      velZ: 0,
+      charYaw: 0,
+      aimPitchRad: 0,
+      aimWorldPoint: null,
+      onGround: true,
+      isSprinting: false,
+      isCrouching: false,
+      isSliding: false,
+      slideProgress01: 0,
+      isADS: false,
+      recoil01: 0,
+      isReloading: false,
+      reloadProgress01: 0,
+      switchDraw01: 0,
+      hitFlinch01: 0,
+      isDead: false,
+      deathElapsedSec: 0,
+      weaponKind: 'rifle',
+    };
     let botPoseFrameTick = 0;
-    let tpCamInitialized = false;
-    let tpAdsBlend = 0;
-    let localPlayer3pWalkPhase = 0;
+    let localHitFlinch01 = 0;
+    let slideSparkAccum = 0;
+    let loggedTpsCameraSelfCheck = false;
 
     function resolveSecretCharWeaponKind(weaponId: string | undefined): SecretCharWeaponKind {
       if (!weaponId) return 'rifle';
@@ -10380,48 +10450,9 @@ export default function App() {
     localPlayer3pShadowDisc.position.y = 0.015;
     localPlayer3pGroup.add(localPlayer3pShadowDisc);
 
-    // Lightweight default 3P tactical soldier reusing sharedBotGeos (0 extra geometries)
-    const localPlayer3pBodyMat = new THREE.MeshStandardMaterial({
-      color: 0x2f4858,
-      roughness: 0.72,
-      metalness: 0.18,
-    });
-    const localPlayer3pDefaultVisual = (() => {
-      const group = new THREE.Group();
-      const legL = new THREE.Group();
-      legL.position.set(-0.17, 0.78, 0);
-      legL.add(
-        new THREE.Mesh(sharedBotGeos.legUniform, localPlayer3pBodyMat),
-        new THREE.Mesh(sharedBotGeos.legGear, botArmorGearMat)
-      );
-      const legR = new THREE.Group();
-      legR.position.set(0.17, 0.78, 0);
-      legR.add(
-        new THREE.Mesh(sharedBotGeos.legUniform, localPlayer3pBodyMat),
-        new THREE.Mesh(sharedBotGeos.legGear, botArmorGearMat)
-      );
-      const torso = new THREE.Mesh(sharedBotGeos.torso, localPlayer3pBodyMat);
-      torso.position.set(0, 1.16, 0);
-      const armor = new THREE.Mesh(getBotTorsoArmorGeo('assault'), botArmorGearMat);
-      const head = new THREE.Mesh(sharedBotGeos.head, localPlayer3pBodyMat);
-      head.position.set(0, 1.78, 0);
-      head.add(new THREE.Mesh(getBotHelmetGeo('assault'), botArmorGearMat));
-      const armL = new THREE.Group();
-      armL.position.set(-0.36, 1.38, 0.05);
-      const upperL = new THREE.Mesh(sharedBotGeos.upperArm, localPlayer3pBodyMat);
-      upperL.position.set(0.06, -0.15, 0.08);
-      armL.add(upperL);
-      const armR = new THREE.Group();
-      armR.position.set(0.36, 1.38, 0.05);
-      const upperR = new THREE.Mesh(sharedBotGeos.upperArm, localPlayer3pBodyMat);
-      upperR.position.set(-0.06, -0.15, 0.08);
-      armR.add(upperR);
-      const rifle = new THREE.Mesh(getBotWeaponMergedGeo('assault'), botWeaponMergedMat);
-      rifle.position.set(0.16, 1.22, 0.3);
-      group.add(legL, legR, torso, armor, head, armL, armR, rifle);
-      localPlayer3pGroup.add(group);
-      return { group, legL, legR, armL, armR };
-    })();
+    // Standardized slim athletic Default Soldier: exact 1.75m Box3 height, ~0.48m shoulders, real 2-bone IK skeleton!
+    const localPlayer3pDefaultVisual = buildStandardizedDefaultSoldier('rifle');
+    localPlayer3pGroup.add(localPlayer3pDefaultVisual.root);
 
     let localPlayer3pSecretChar: LoadedSecretCharacter | null = null;
     let localPlayer3pSecretAbort: AbortController | null = null;
@@ -10447,11 +10478,15 @@ export default function App() {
         localPlayer3pSecretChar.dispose();
         localPlayer3pSecretChar = null;
       }
-      localPlayer3pBodyMat.dispose();
+      localPlayer3pDefaultVisual.dispose();
       scene.remove(localPlayer3pGroup);
     }
 
     function syncLocalPlayer3pAvatar() {
+      const activeW = WEAPONS[currentWeaponIdx];
+      const activeKind = resolveSecretCharWeaponKind(activeW?.id);
+      localPlayer3pDefaultVisual.animator.setWeaponKind(activeKind);
+
       const wantSecret =
         (screenStateRef.current === 'playing' || screenStateRef.current === 'paused') &&
         cameraViewModeRef.current === '3p' &&
@@ -10468,15 +10503,14 @@ export default function App() {
           localPlayer3pSecretChar.dispose();
           localPlayer3pSecretChar = null;
         }
-        localPlayer3pDefaultVisual.group.visible = true;
+        localPlayer3pDefaultVisual.root.visible = true;
         return;
       }
 
-      const activeW = WEAPONS[currentWeaponIdx];
       if (localPlayer3pSecretChar) {
-        localPlayer3pDefaultVisual.group.visible = false;
+        localPlayer3pDefaultVisual.root.visible = false;
         localPlayer3pSecretChar.root.visible = true;
-        localPlayer3pSecretChar.setWeaponKind(resolveSecretCharWeaponKind(activeW?.id));
+        localPlayer3pSecretChar.setWeaponKind(activeKind);
         return;
       }
 
@@ -10486,9 +10520,10 @@ export default function App() {
       localPlayer3pSecretAbort = ctrl;
 
       void instantiateSecretCharacter({
-        targetHeight: 1.72,
+        targetHeight: STANDARD_CHARACTER_HEIGHT,
         maxAnisotropy: isMobileDevice ? 1 : maxAniso,
-        initialWeaponKind: resolveSecretCharWeaponKind(activeW?.id),
+        initialWeaponKind: activeKind,
+        showHolsteredWeapon: true,
         signal: ctrl.signal,
       }).then((inst) => {
         if (localPlayer3pSecretAbort === ctrl) {
@@ -10514,7 +10549,8 @@ export default function App() {
         inst.root.rotation.set(0, 0, 0);
         inst.setWeaponKind(resolveSecretCharWeaponKind(WEAPONS[currentWeaponIdx]?.id));
         localPlayer3pGroup.add(inst.root);
-        localPlayer3pDefaultVisual.group.visible = false;
+        localPlayer3pDefaultVisual.root.visible = false;
+        loggedTpsCameraSelfCheck = false;
         syncViewVisibility();
       });
     }
@@ -10547,13 +10583,15 @@ export default function App() {
         !view.sightMode.showEclipseSight2D &&
         !view.sightMode.showTempestSight2D;
 
-      localPlayer3pGroup.visible = show3p;
+      localPlayer3pGroup.visible = show3p && tpsCameraState.avatarVisible;
       weaponPivot.visible = show3p ? false : view.showWeaponPivot;
     }
 
     function syncCameraPerspective() {
-      tpCamInitialized = false;
-      tpAdsBlend = 0;
+      resetTpsCameraState(tpsCameraState);
+      loggedTpsCameraSelfCheck = false;
+      localPlayer3pDefaultVisual.setOpacity(1);
+      localPlayer3pSecretChar?.setOpacity(1);
       syncLocalPlayer3pAvatar();
       syncSniperScopeState();
       syncViewVisibility();
@@ -10577,7 +10615,8 @@ export default function App() {
         localPlayer3pSecretChar.dispose();
         localPlayer3pSecretChar = null;
       }
-      localPlayer3pDefaultVisual.group.visible = true;
+      localPlayer3pDefaultVisual.root.visible = true;
+      localPlayer3pDefaultVisual.setOpacity(1);
       localPlayer3pGroup.visible = false;
     }
 
@@ -10753,7 +10792,8 @@ export default function App() {
         screenStateRef.current = 'playing';
         document.body.dataset.state = 'playing';
         setScreenState('playing');
-        tpCamInitialized = false;
+        resetTpsCameraState(tpsCameraState);
+        loggedTpsCameraSelfCheck = false;
         syncOfflineSecretCharacter();
         syncViewVisibility();
         ensureRendererReadyAndPaintFrame();
@@ -10764,7 +10804,7 @@ export default function App() {
         resetTouchInputState();
         isADS = false;
         slideState = createInitialSlideState();
-        tpAdsBlend = 0;
+        resetTpsCameraState(tpsCameraState);
         document.getElementById('btn-ads')?.classList.remove('active-ads');
         if (document.pointerLockElement) document.exitPointerLock?.();
         markModalOpenStart(
@@ -10798,7 +10838,9 @@ export default function App() {
         isReloading = false;
         reloadProgress = 0;
         slideState = createInitialSlideState();
-        tpAdsBlend = 0;
+        localHitFlinch01 = 0;
+        resetTpsCameraState(tpsCameraState);
+        loggedTpsCameraSelfCheck = false;
         lastTempestReloadPhase = 'idle';
         lastEclipseReloadPhase = 'idle';
         lastEclipseReloadShellIndex = -1;
@@ -10830,7 +10872,6 @@ export default function App() {
         clearMatchCosmeticsLock();
         disposeOfflineSecretCharacter();
         localPlayer3pGroup.visible = false;
-        tpCamInitialized = false;
         flashlight.position.set(0.14, -0.1, -0.25);
         screenStateRef.current = 'title';
         document.body.dataset.state = 'title';
@@ -11404,7 +11445,9 @@ export default function App() {
     }
     if (params.get('autostart') === '1') {
       const startMode = params.get('mode') === 'training' ? 'training' : 'campaign';
-      engineApiRef.current.startSession(startMode);
+      queueMicrotask(() => {
+        engineApiRef.current?.startSession(startMode);
+      });
     }
 
     // =========================================================
@@ -12428,16 +12471,30 @@ export default function App() {
         !viewNow.sightMode.showEclipseSight2D &&
         !viewNow.sightMode.showTempestSight2D;
 
-      // Smoothly interpolate 3P ADS zoom & slide pose factors (zero snaps)
-      const targetTpAds = thirdPersonNow && viewNow.effectiveAds ? 1 : 0;
-      tpAdsBlend += (targetTpAds - tpAdsBlend) * (1 - Math.exp(-15 * dt));
-      if (tpAdsBlend < 0.002 && targetTpAds === 0) tpAdsBlend = 0;
+      localHitFlinch01 *= Math.exp(-12 * dt);
+      if (localHitFlinch01 < 0.004) localHitFlinch01 = 0;
+
+      // Subtle floor spark / dust streak while Power Sliding on ground
+      if (slideState.active && player.onGround && player.hp > 0 && !isLocalSpectating) {
+        slideSparkAccum += dt;
+        if (slideSparkAccum >= 0.09) {
+          slideSparkAccum = 0;
+          _slideSparkPos.set(
+            player.pos.x - slideState.dirX * 0.25,
+            player.pos.y + 0.08,
+            player.pos.z - slideState.dirZ * 0.25
+          );
+          spawnParticles(_slideSparkPos, 0x94a3b8, 2, 2.6);
+        }
+      } else {
+        slideSparkAccum = 0;
+      }
 
       if (isLocalSpectating) {
         weaponPivot.visible = false;
         laserDotMesh.visible = false;
         localPlayer3pGroup.visible = false;
-        tpCamInitialized = false;
+        resetTpsCameraState(tpsCameraState);
         flashlight.position.set(0.14, -0.1, -0.25);
         const specOp = spectateTargetId ? remoteOperators.get(spectateTargetId) : undefined;
         if (specOp && specOp.root.visible) {
@@ -12468,16 +12525,45 @@ export default function App() {
           camera.lookAt(0, 1.2, 0);
         }
       } else if (thirdPersonNow) {
-        // 1. Update singleton playerAvatar position, yaw & tactical pose FIRST (before 3P camera math — zero 1-frame drift!)
+        // Clamp pitch strictly within TPS orbit range (-52 deg to +60 deg)
+        player.pitch = Math.max(TPS_PITCH_MIN_RAD, Math.min(TPS_PITCH_MAX_RAD, player.pitch));
+
+        // 1. Sync singleton playerAvatar root position & yaw FIRST (zero 1-frame side drift!)
         weaponPivot.visible = false;
-        localPlayer3pGroup.visible = true;
         localPlayer3pGroup.position.set(player.pos.x, player.pos.y, player.pos.z);
         // Character models face +Z; player forward is (-sin(yaw), 0, -cos(yaw)), so +PI faces away from 3P camera
         localPlayer3pGroup.rotation.set(0, player.yaw + Math.PI, 0);
 
-        const horizSpeed = Math.hypot(player.vel.x, player.vel.z);
-        const speed01 = Math.min(1.2, horizSpeed / 5.2);
-        const isAirborne = !player.onGround;
+        const isCrouchingNow =
+          !slideState.active && player.onGround && Boolean(keys['ControlLeft'] || keys['ControlRight']);
+
+        // 2. Compute true over-the-right-shoulder TPS camera (left-third framing, right-shoulder ADS, wall pullback & anti-clip fade)
+        updateThirdPersonCamera({
+          camera,
+          state: tpsCameraState,
+          dt,
+          playerX: player.pos.x,
+          playerY: player.pos.y,
+          playerZ: player.pos.z,
+          yaw: player.yaw,
+          pitch: player.pitch,
+          recoilYaw: camRecoilYaw,
+          recoilPitch: camRecoilPitch,
+          shakeAmp: camMotion.shakeAmp * 0.45,
+          camMotionRoll: camRoll * 0.25,
+          isADS: viewNow.effectiveAds,
+          isSniperScoped: viewNow.sightMode.showSniperScope2D,
+          isSliding: slideState.active,
+          isCrouching: isCrouchingNow,
+          isSprinting: sprinting && !slideState.active,
+          staticWallMeshes: staticCameraColliders,
+          aimRaycastTargets: fillCombinedRaycastTargets(true),
+        });
+
+        // Apply anti-helmet-clip safety fade/hide (< 1.10m fade, < 0.85m hidden)
+        localPlayer3pGroup.visible = tpsCameraState.avatarVisible;
+
+        // 3. Step unified 2-bone IK + 8-way locomotion + slide animation BEFORE renderer.render()
         const activeWeaponKind = resolveSecretCharWeaponKind(w.id);
         const recoil01 = Math.min(1, Math.abs(recoilPos.z) * 10 + Math.abs(recoilRot.x) * 4);
         const slideProgress01 =
@@ -12485,103 +12571,90 @@ export default function App() {
             ? Math.min(1, slideState.elapsedSec / slideState.durationSec)
             : 0;
 
+        _player3pTpsInput.velX = player.vel.x;
+        _player3pTpsInput.velY = player.vel.y;
+        _player3pTpsInput.velZ = player.vel.z;
+        _player3pTpsInput.charYaw = player.yaw + Math.PI;
+        _player3pTpsInput.aimPitchRad = player.pitch;
+        _player3pTpsInput.aimWorldPoint = tpsCameraState.aimWorldPoint;
+        _player3pTpsInput.onGround = player.onGround;
+        _player3pTpsInput.isSprinting = sprinting && !slideState.active && !viewNow.effectiveAds;
+        _player3pTpsInput.isCrouching = isCrouchingNow;
+        _player3pTpsInput.isSliding = slideState.active;
+        _player3pTpsInput.slideProgress01 = slideProgress01;
+        _player3pTpsInput.isADS = viewNow.effectiveAds;
+        _player3pTpsInput.recoil01 = recoil01;
+        _player3pTpsInput.isReloading = isReloading;
+        _player3pTpsInput.reloadProgress01 = isReloading
+          ? Math.min(1, reloadProgress / Math.max(0.1, w.reloadTime))
+          : 0;
+        _player3pTpsInput.switchDraw01 = switchAnim;
+        _player3pTpsInput.hitFlinch01 = localHitFlinch01;
+        _player3pTpsInput.isDead = false;
+        _player3pTpsInput.deathElapsedSec = 0;
+        _player3pTpsInput.weaponKind = activeWeaponKind;
+
         if (localPlayer3pSecretChar && isLocal3pSecretAvatarAllowed()) {
-          localPlayer3pDefaultVisual.group.visible = false;
+          localPlayer3pDefaultVisual.root.visible = false;
           localPlayer3pSecretChar.root.visible = true;
-          _player3pPoseScratch.moveSpeed01 = speed01;
-          _player3pPoseScratch.isAirborne = isAirborne;
-          _player3pPoseScratch.isSliding = slideState.active;
-          _player3pPoseScratch.slideProgress01 = slideProgress01;
-          _player3pPoseScratch.isADS = viewNow.effectiveAds;
-          _player3pPoseScratch.aimPitchRad = player.pitch;
-          _player3pPoseScratch.recoil01 = recoil01;
-          _player3pPoseScratch.isReloading = isReloading;
-          _player3pPoseScratch.reloadProgress01 = isReloading
-            ? Math.min(1, reloadProgress / Math.max(0.1, w.reloadTime))
-            : 0;
-          _player3pPoseScratch.weaponKind = activeWeaponKind;
-          localPlayer3pSecretChar.update(dt, _player3pPoseScratch);
+          localPlayer3pSecretChar.setOpacity(tpsCameraState.avatarOpacity);
+          localPlayer3pSecretChar.update(dt, _player3pTpsInput);
         } else {
           if (localPlayer3pSecretChar) {
             localPlayer3pSecretChar.root.visible = false;
           }
-          localPlayer3pDefaultVisual.group.visible = true;
-          localPlayer3pWalkPhase += dt * (speed01 > 0.05 && !slideState.active ? 6.4 + speed01 * 4.8 : 1.8);
-          const legSwing =
-            speed01 > 0.05 && !slideState.active
-              ? Math.sin(localPlayer3pWalkPhase) * 0.56 * Math.min(1, speed01)
-              : 0;
-          const slideDrop = slideState.active ? 1 : 0;
-          localPlayer3pDefaultVisual.group.position.y +=
-            (-0.56 * slideDrop - localPlayer3pDefaultVisual.group.position.y) * (1 - Math.exp(-16 * dt));
-          localPlayer3pDefaultVisual.group.rotation.x +=
-            (-0.52 * slideDrop - localPlayer3pDefaultVisual.group.rotation.x) * (1 - Math.exp(-16 * dt));
-          localPlayer3pDefaultVisual.legL.rotation.x = slideState.active ? -1.1 : legSwing;
-          localPlayer3pDefaultVisual.legR.rotation.x = slideState.active ? 0.55 : -legSwing;
-          localPlayer3pDefaultVisual.armL.rotation.x = -0.45 - legSwing * 0.25;
-          localPlayer3pDefaultVisual.armR.rotation.x = -0.45 + legSwing * 0.25;
+          localPlayer3pDefaultVisual.root.visible = true;
+          localPlayer3pDefaultVisual.setOpacity(tpsCameraState.avatarOpacity);
+          localPlayer3pDefaultVisual.animator.update(dt, _player3pTpsInput);
         }
 
-        // 2. Compute smooth over-the-right-shoulder 3P camera (tracks slide height drop & smooth ADS zoom)
-        const tpYaw = player.yaw + camRecoilYaw;
-        const tpPitch = Math.max(-1.05, Math.min(1.05, player.pitch + camRecoilPitch));
-        const cosP = Math.cos(tpPitch);
-        _tpForward.set(-Math.sin(tpYaw) * cosP, Math.sin(tpPitch), -Math.cos(tpYaw) * cosP).normalize();
-        _tpRight.set(Math.cos(tpYaw), 0, -Math.sin(tpYaw));
-
-        // Follow slide eye-height drop smoothly (1.60m standing -> ~0.86m sliding)
-        const pivotY = player.pos.y + Math.max(0.76, currentEyeHeight * 0.94);
-        _tpPivot.set(player.pos.x, pivotY, player.pos.z);
-
-        const rightOffset = 0.5 + tpAdsBlend * 0.12;
-        const upOffset = 0.16 - tpAdsBlend * 0.06;
-        const desiredDist = 3.2 - tpAdsBlend * 1.35 + (slideState.active ? 0.25 : 0);
-        _tpDesiredCam
-          .copy(_tpPivot)
-          .addScaledVector(_tpRight, rightOffset)
-          .addScaledVector(_tpForward, -desiredDist);
-        _tpDesiredCam.y += upOffset;
-
-        // Raycast ONLY against cached static arena wall/floor meshes (never bots, pickups, pots, or skinned meshes)
-        _tpRayDir.subVectors(_tpDesiredCam, _tpPivot);
-        const fullRayDist = _tpRayDir.length();
-        let hitWall = false;
-        if (fullRayDist > 0.05 && staticCameraColliders.length > 0) {
-          _tpRayDir.divideScalar(fullRayDist);
-          _tpCamRaycaster.set(_tpPivot, _tpRayDir);
-          _tpCamRaycaster.far = fullRayDist + 0.12;
-          _tpCamHitsScratch.length = 0;
-          const tpHits = _tpCamRaycaster.intersectObjects(staticCameraColliders, false, _tpCamHitsScratch);
-          if (tpHits.length > 0) {
-            hitWall = true;
-            const safeDist = Math.max(0.45, tpHits[0].distance - 0.28);
-            _tpFinalCam.copy(_tpPivot).addScaledVector(_tpRayDir, safeDist);
-          } else {
-            _tpFinalCam.copy(_tpDesiredCam);
-          }
-        } else {
-          _tpFinalCam.copy(_tpDesiredCam);
-        }
-        _tpFinalCam.y = Math.max(player.pos.y + 0.36, _tpFinalCam.y);
-
-        if (!tpCamInitialized) {
-          _tpSmoothedCam.copy(_tpFinalCam);
-          tpCamInitialized = true;
-        } else {
-          const followRate = hitWall ? 30 : 18;
-          const alpha = 1 - Math.exp(-followRate * dt);
-          _tpSmoothedCam.lerp(_tpFinalCam, alpha);
-        }
-
-        camera.position.copy(_tpSmoothedCam);
-        camera.rotation.y = tpYaw + (Math.random() - 0.5) * camMotion.shakeAmp * 0.5;
-        camera.rotation.x = tpPitch + (Math.random() - 0.5) * camMotion.shakeAmp * 0.5;
-        camera.rotation.z = camRoll * 0.45;
         // Shift flashlight forward ahead of player avatar in 3P so it lights the arena instead of washing out the character's back
-        flashlight.position.set(0.18, -0.06, -(desiredDist + 0.35));
+        flashlight.position.set(0.18, -0.06, -(tpsCameraState.currentDist + 0.35));
+
+        // Mandatory one-time TPS camera framing & Box3 self-check log
+        if (!loggedTpsCameraSelfCheck && !slideState.active && !viewNow.effectiveAds) {
+          loggedTpsCameraSelfCheck = true;
+          const framing = measureCharacterScreenFraming(
+            player.pos.x,
+            player.pos.y,
+            player.pos.z,
+            camera
+          );
+          const activeAvatarName =
+            localPlayer3pSecretChar && isLocal3pSecretAvatarAllowed()
+              ? 'secret_char_1111'
+              : 'default_soldier';
+          const activeMetrics =
+            localPlayer3pSecretChar && isLocal3pSecretAvatarAllowed()
+              ? {
+                  height: Number(localPlayer3pSecretChar.metrics.height.toFixed(3)),
+                  width: Number(localPlayer3pSecretChar.metrics.width.toFixed(3)),
+                  minY: Number(localPlayer3pSecretChar.metrics.minYAfter.toFixed(4)),
+                }
+              : {
+                  height: Number(localPlayer3pDefaultVisual.metrics.height.toFixed(3)),
+                  width: Number(localPlayer3pDefaultVisual.metrics.width.toFixed(3)),
+                  minY: Number(localPlayer3pDefaultVisual.metrics.minY.toFixed(4)),
+                };
+          console.info(
+            '[Bodycam] TPS Camera Self-Check:',
+            JSON.stringify({
+              avatar: activeAvatarName,
+              box3: activeMetrics,
+              spec: TPS_CAMERA_SPEC,
+              aspect: Number(camera.aspect.toFixed(3)),
+              fov: Number(camera.fov.toFixed(1)),
+              headNdcX: Number(framing.headNdcX.toFixed(3)),
+              headNdcY: Number(framing.headNdcY.toFixed(3)),
+              feetNdcY: Number(framing.feetNdcY.toFixed(3)),
+              inLeftThird: framing.inLeftThird,
+              feetAboveHud: framing.feetAboveHud,
+            })
+          );
+        }
       } else {
         localPlayer3pGroup.visible = false;
-        tpCamInitialized = false;
+        resetTpsCameraState(tpsCameraState);
         flashlight.position.set(0.14, -0.1, -0.25);
         if (screenStateRef.current === 'playing' || screenStateRef.current === 'paused') {
           weaponPivot.visible = viewNow.showWeaponPivot;
@@ -12601,29 +12674,35 @@ export default function App() {
         camera.rotation.z = camRoll;
       }
 
-      // Compute target FOV cleanly (FIXED: pass actual `player.hp <= 0`, NOT `forceNeutralFov`, so Slide/Sprint/ADS FOV all work!)
-      const effectiveAdsFovDelta =
-        thirdPersonNow && !viewNow.sightMode.showSniperScope2D
-          ? Math.min(w.adsFovDelta, -32)
-          : w.adsFovDelta;
-      let targetFov = computeTargetFovForView({
-        baseFov,
-        adsFovDelta: effectiveAdsFovDelta,
-        isSpectating: isLocalSpectating,
-        isDead: player.hp <= 0,
-        isEmoting: localEmoteActive,
-        isSwitchingWeapon: switchAnim > 0.12,
-        effectiveAds: viewNow.effectiveAds,
-        isSliding: slideState.active,
-        isSprinting: sprinting,
-      });
-      if (slideState.active && !viewNow.effectiveAds && player.hp > 0 && !isLocalSpectating) {
-        targetFov = baseFov + 10;
-      }
-      if (Math.abs(camera.fov - targetFov) > 0.02) {
-        camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-15 * dt));
-        if (Math.abs(camera.fov - targetFov) <= 0.02) camera.fov = targetFov;
-        camera.updateProjectionMatrix();
+      // Compute 1P / Sniper Scope FOV cleanly (3P FOV is already smoothly managed inside updateThirdPersonCamera!)
+      if (!thirdPersonNow) {
+        let targetFov = computeTargetFovForView({
+          baseFov,
+          adsFovDelta: w.adsFovDelta,
+          isSpectating: isLocalSpectating,
+          isDead: player.hp <= 0,
+          isEmoting: localEmoteActive,
+          isSwitchingWeapon: switchAnim > 0.12,
+          effectiveAds: viewNow.effectiveAds,
+          isSliding: slideState.active,
+          isSprinting: sprinting,
+        });
+        if (
+          cameraViewModeRef.current === '3p' &&
+          viewNow.sightMode.showSniperScope2D &&
+          viewNow.effectiveAds &&
+          player.hp > 0 &&
+          !isLocalSpectating
+        ) {
+          targetFov = TPS_CAMERA_SPEC.sniperScopeFov;
+        } else if (slideState.active && !viewNow.effectiveAds && player.hp > 0 && !isLocalSpectating) {
+          targetFov = baseFov + 10;
+        }
+        if (Math.abs(camera.fov - targetFov) > 0.02) {
+          camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-15 * dt));
+          if (Math.abs(camera.fov - targetFov) <= 0.02) camera.fov = targetFov;
+          camera.updateProjectionMatrix();
+        }
       }
 
       deadzoneLagX *= Math.exp(-9 * dt);
@@ -13193,9 +13272,36 @@ export default function App() {
             respawnElapsedSec: HUMANOID_RESPAWN_DURATION_SEC,
             reducedMotion: reducedMotionRef.current,
           });
-          e.root.rotation.x = botDeadPose.deathFallRotX;
-          e.root.rotation.z = botDeadPose.deathRollRotZ * e.deathDir;
-          e.root.position.y = botDeadPose.deathDropY;
+          if (e.secretCharVisual) {
+            e.root.rotation.x = 0;
+            e.root.rotation.z = 0;
+            e.root.position.y = 0;
+            _enemy3pTpsInput.velX = 0;
+            _enemy3pTpsInput.velY = 0;
+            _enemy3pTpsInput.velZ = 0;
+            _enemy3pTpsInput.charYaw = e.currentYaw;
+            _enemy3pTpsInput.aimPitchRad = 0;
+            _enemy3pTpsInput.aimWorldPoint = null;
+            _enemy3pTpsInput.onGround = true;
+            _enemy3pTpsInput.isSprinting = false;
+            _enemy3pTpsInput.isCrouching = false;
+            _enemy3pTpsInput.isSliding = false;
+            _enemy3pTpsInput.slideProgress01 = 0;
+            _enemy3pTpsInput.isADS = false;
+            _enemy3pTpsInput.recoil01 = 0;
+            _enemy3pTpsInput.isReloading = false;
+            _enemy3pTpsInput.reloadProgress01 = 0;
+            _enemy3pTpsInput.switchDraw01 = 0;
+            _enemy3pTpsInput.hitFlinch01 = 0;
+            _enemy3pTpsInput.isDead = true;
+            _enemy3pTpsInput.deathElapsedSec = e.deathTimer;
+            _enemy3pTpsInput.weaponKind = 'rifle';
+            e.secretCharVisual.update(dt, _enemy3pTpsInput);
+          } else {
+            e.root.rotation.x = botDeadPose.deathFallRotX;
+            e.root.rotation.z = botDeadPose.deathRollRotZ * e.deathDir;
+            e.root.position.y = botDeadPose.deathDropY;
+          }
           e.legL.rotation.x = botDeadPose.legLRotX;
           e.legR.rotation.x = botDeadPose.legRRotX;
           e.armL.rotation.set(botDeadPose.armLRotX, 0, botDeadPose.armLRotZ);
@@ -13417,16 +13523,33 @@ export default function App() {
           if (_camFrustum.intersectsSphere(_enemyCullSphere)) {
             const isFar = distToPlayer > 18;
             if (!isFar || ((botPoseFrameTick + i) & 1) === 0) {
-              _enemy3pPoseScratch.moveSpeed01 = botIsMoving ? Math.min(1, e.speed / 4.2) : 0;
-              _enemy3pPoseScratch.isAirborne = false;
-              _enemy3pPoseScratch.isSliding = false;
-              _enemy3pPoseScratch.isADS = e.combatBlend > 0.65;
-              _enemy3pPoseScratch.aimPitchRad = 0;
-              _enemy3pPoseScratch.recoil01 = Math.min(1, e.recoilKickZ * 9);
-              _enemy3pPoseScratch.isReloading = false;
-              _enemy3pPoseScratch.reloadProgress01 = 0;
-              _enemy3pPoseScratch.weaponKind = 'rifle';
-              e.secretCharVisual.update(isFar ? dt * 2 : dt, _enemy3pPoseScratch);
+              const botSp = botIsMoving ? e.speed * (0.82 + 0.18 * e.combatBlend) : 0;
+              _enemy3pTpsInput.velX = botIsMoving ? moveX * botSp : 0;
+              _enemy3pTpsInput.velY = 0;
+              _enemy3pTpsInput.velZ = botIsMoving ? moveZ * botSp : 0;
+              _enemy3pTpsInput.charYaw = e.currentYaw;
+              _enemy3pTpsInput.aimPitchRad = 0;
+              _enemy3pTpsInput.aimWorldPoint =
+                e.combatBlend > 0.45
+                  ? targetBot
+                    ? _ffaTargetChest.set(targetX, targetY, targetZ)
+                    : playerChest
+                  : null;
+              _enemy3pTpsInput.onGround = true;
+              _enemy3pTpsInput.isSprinting = botSp > 4.1 && e.combatBlend < 0.5;
+              _enemy3pTpsInput.isCrouching = false;
+              _enemy3pTpsInput.isSliding = false;
+              _enemy3pTpsInput.slideProgress01 = 0;
+              _enemy3pTpsInput.isADS = e.combatBlend > 0.65;
+              _enemy3pTpsInput.recoil01 = Math.min(1, e.recoilKickZ * 9);
+              _enemy3pTpsInput.isReloading = false;
+              _enemy3pTpsInput.reloadProgress01 = 0;
+              _enemy3pTpsInput.switchDraw01 = 0;
+              _enemy3pTpsInput.hitFlinch01 = e.hitFlash > 0 ? Math.min(1, e.hitFlash * 8) : 0;
+              _enemy3pTpsInput.isDead = false;
+              _enemy3pTpsInput.deathElapsedSec = 0;
+              _enemy3pTpsInput.weaponKind = 'rifle';
+              e.secretCharVisual.update(isFar ? dt * 2 : dt, _enemy3pTpsInput);
             }
           }
         }
@@ -13435,9 +13558,14 @@ export default function App() {
         // Bot only fires once rifle has transitioned into shouldered combat readiness (combatBlend > 0.65)
         if (hasLOS && e.combatBlend > 0.65 && distToTarget < 30 && e.fireTimer <= 0) {
           e.fireTimer = e.fireInterval * (0.85 + Math.random() * 0.35);
-          e.muzzleFlash.getWorldPosition(_aiGunTip);
-          e.muzzleFlash.visible = true;
-          e.muzzleFlash.rotation.z = Math.random() * Math.PI * 2;
+          if (e.secretCharVisual) {
+            e.secretCharVisual.getMuzzleWorldPos(_aiGunTip);
+            e.secretCharVisual.triggerMuzzleFlash(0.075);
+          } else {
+            e.muzzleFlash.getWorldPosition(_aiGunTip);
+            e.muzzleFlash.visible = true;
+            e.muzzleFlash.rotation.z = Math.random() * Math.PI * 2;
+          }
           e.muzzleFlashTimer = 0.075;
           e.recoilKickZ = 0.075;
           const aimPos = targetBot ? _ffaTargetChest.set(targetX, targetY, targetZ) : playerChest;
@@ -13474,6 +13602,7 @@ export default function App() {
             const dmgRes = calculateDamageTaken(b.dmg, player.hp, player.armor);
             player.hp = dmgRes.nextHp;
             player.armor = dmgRes.nextArmor;
+            localHitFlinch01 = 1.0;
             cancelLocalMythicEmote(true);
 
             sound.playHurt();
@@ -13519,8 +13648,8 @@ export default function App() {
               isReloading = false;
               reloadProgress = 0;
               slideState = createInitialSlideState();
-              tpAdsBlend = 0;
-              tpCamInitialized = false;
+              localHitFlinch01 = 0;
+              resetTpsCameraState(tpsCameraState);
               localPlayer3pGroup.visible = false;
               lastTempestReloadPhase = 'idle';
               lastEclipseReloadPhase = 'idle';
