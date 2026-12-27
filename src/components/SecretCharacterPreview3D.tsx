@@ -35,19 +35,19 @@ export const SecretCharacterPreview3D: React.FC<SecretCharacterPreview3DProps> =
     camera.position.set(0, 1.02, 3.15);
     camera.lookAt(0, 0.88, 0);
 
-    // Balanced mobile-friendly 3-point studio lighting (no overexposure)
-    const hemi = new THREE.HemisphereLight(0xeef6ff, 0x263244, 0.95);
+    // Balanced mobile-friendly 3-point studio lighting tuned for matte PBR skin & crisp facial detail
+    const hemi = new THREE.HemisphereLight(0xeef6ff, 0x243042, 0.72);
     scene.add(hemi);
 
-    const keyLight = new THREE.DirectionalLight(0xfff6eb, 1.25);
+    const keyLight = new THREE.DirectionalLight(0xfff5e8, 0.96);
     keyLight.position.set(2.4, 3.6, 3.2);
     scene.add(keyLight);
 
-    const rimLight = new THREE.DirectionalLight(0x7dd3fc, 0.72);
+    const rimLight = new THREE.DirectionalLight(0x7dd3fc, 0.52);
     rimLight.position.set(-2.6, 2.1, -2.4);
     scene.add(rimLight);
 
-    const fillLight = new THREE.DirectionalLight(0xfde68a, 0.28);
+    const fillLight = new THREE.DirectionalLight(0xfde68a, 0.22);
     fillLight.position.set(-1.6, 0.9, 2.2);
     scene.add(fillLight);
 
@@ -87,16 +87,18 @@ export const SecretCharacterPreview3D: React.FC<SecretCharacterPreview3DProps> =
       container,
       scene,
       camera,
-      toneMappingExposure: 1.06,
+      toneMappingExposure: 0.96,
       onFrame: (dt, elapsed) => {
         if (loadedChar) {
-          loadedChar.update(dt);
+          loadedChar.update(dt, 0, false);
           if (!dragging && !reducedMotion) {
             autoYaw += dt * 0.42;
           }
           turntable.rotation.y = autoYaw + userYawOffset;
-          if (!loadedChar.hasAnimations && !reducedMotion) {
+          if (!loadedChar.hasAnimations && !loadedChar.proceduralRig?.hasUsableRig && !reducedMotion) {
             turntable.position.y = Math.sin(elapsed * 1.9) * 0.012;
+          } else {
+            turntable.position.y = 0;
           }
         }
       },

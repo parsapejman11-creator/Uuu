@@ -1447,6 +1447,55 @@ const MainMenuV4Content: React.FC = React.memo(() => {
                 <SecretCharacterPreview3D compact reducedMotion={state.reducedMotion} />
               </Suspense>
             </div>
+            <button
+              type="button"
+              data-testid="uiv4-secret-char-enemy-skin-toggle"
+              aria-pressed={Boolean(state.cosmeticsState.secretEnemySkinEnabled)}
+              onClick={() => {
+                dispatch({ type: 'FEEDBACK', kind: 'tap' });
+                dispatch({
+                  type: 'SET_SECRET_CHARACTER_ENEMY_SKIN',
+                  enabled: !state.cosmeticsState.secretEnemySkinEnabled,
+                });
+              }}
+              style={{
+                width: '100%',
+                marginTop: '10px',
+                padding: '9px 12px',
+                borderRadius: '10px',
+                border: state.cosmeticsState.secretEnemySkinEnabled
+                  ? '1px solid rgba(45, 212, 191, 0.65)'
+                  : '1px solid rgba(148, 163, 184, 0.28)',
+                background: state.cosmeticsState.secretEnemySkinEnabled
+                  ? 'rgba(13, 148, 136, 0.22)'
+                  : 'rgba(15, 23, 42, 0.62)',
+                color: '#f1f5f9',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '8px',
+                fontSize: '12px',
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              <span>اعمال اسکین مخفی روی دشمنان (حالت آفلاین)</span>
+              <span
+                dir="ltr"
+                style={{
+                  padding: '2px 8px',
+                  borderRadius: '999px',
+                  fontSize: '11px',
+                  fontWeight: 800,
+                  background: state.cosmeticsState.secretEnemySkinEnabled
+                    ? '#14b8a6'
+                    : 'rgba(148, 163, 184, 0.22)',
+                  color: state.cosmeticsState.secretEnemySkinEnabled ? '#042f2e' : '#cbd5e1',
+                }}
+              >
+                {state.cosmeticsState.secretEnemySkinEnabled ? 'ON' : 'OFF'}
+              </span>
+            </button>
             <div className="redeem-reveal-actions">
               <button
                 type="button"

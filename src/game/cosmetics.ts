@@ -117,6 +117,8 @@ export interface CosmeticsState {
   secretCharacterUnlocked?: boolean;
   /** Secret redeem-only character equip state for Main Menu & Offline/Practice only */
   secretCharacterEquipped?: boolean;
+  /** Optional offline-only enemy/bot skin replacement (strictly hidden & false until code 1111 unlocked) */
+  secretEnemySkinEnabled?: boolean;
 }
 
 export interface SpinOutcome {
@@ -1730,6 +1732,22 @@ export function setSecretCharacterEquipped(
   };
 }
 
+export function setSecretEnemySkinEnabled(
+  state: CosmeticsState,
+  enabled: boolean
+): CosmeticsState {
+  const safeState =
+    state && Array.isArray(state.ownedIds) ? state : validateCosmeticsState(state);
+  if (safeState.secretCharacterUnlocked !== true) {
+    return safeState;
+  }
+  return {
+    ...safeState,
+    secretCharacterUnlocked: true,
+    secretEnemySkinEnabled: Boolean(enabled),
+  };
+}
+
 /**
  * Strict validator for persisted CosmeticsState.
  * Drops unknown IDs, migrates legacy `owned` field if present, enforces category ownership, clamps numeric bounds.
@@ -1802,6 +1820,7 @@ export function validateCosmeticsState(
 
   const secretUnlocked = obj.secretCharacterUnlocked === true;
   const secretEquipped = secretUnlocked && obj.secretCharacterEquipped === true;
+  const secretEnemySkin = secretUnlocked && obj.secretEnemySkinEnabled === true;
 
   return {
     version: COSMETICS_STATE_VERSION,
@@ -1820,6 +1839,7 @@ export function validateCosmeticsState(
       ? {
           secretCharacterUnlocked: true,
           secretCharacterEquipped: secretEquipped,
+          secretEnemySkinEnabled: secretEnemySkin,
         }
       : {}),
   };

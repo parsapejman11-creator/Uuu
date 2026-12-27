@@ -888,9 +888,13 @@ const LoadoutTab: React.FC = React.memo(() => {
               reducedMotion={state.reducedMotion}
               secretCharacterUnlocked={Boolean(state.cosmeticsState.secretCharacterUnlocked)}
               secretCharacterEquipped={Boolean(state.cosmeticsState.secretCharacterEquipped)}
+              secretEnemySkinEnabled={Boolean(state.cosmeticsState.secretEnemySkinEnabled)}
               onUnlockSecretCharacter={() => dispatch({ type: 'UNLOCK_SECRET_CHARACTER' })}
               onSetSecretCharacterEquipped={(equipped) =>
                 dispatch({ type: 'SET_SECRET_CHARACTER_EQUIPPED', equipped })
+              }
+              onSetSecretEnemySkinEnabled={(enabled) =>
+                dispatch({ type: 'SET_SECRET_CHARACTER_ENEMY_SKIN', enabled })
               }
               onUnlockReward={(rewardId) => dispatch({ type: 'UNLOCK_REDEEM_REWARD', rewardId })}
               onEquipReward={(rewardId) => dispatch({ type: 'EQUIP_REDEEM_REWARD', rewardId })}

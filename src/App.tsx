@@ -312,12 +312,13 @@ import {
   resolveTempestRainbowColorInt,
   saveCosmeticsState,
   setSecretCharacterEquipped,
+  setSecretEnemySkinEnabled,
   toOnlineSyncedCosmetics,
   unlockCosmeticItem,
   unlockSecretCharacter,
 } from './game/cosmetics';
 import {
-  loadSecretCharacterModel,
+  instantiateSecretCharacter,
   type LoadedSecretCharacter,
 } from './game/secretCharacter3d';
 import {
@@ -576,6 +577,8 @@ interface EngineApi {
   wakeRenderLoop: (repaintBackdrop?: boolean) => void;
   haltRenderLoop: () => void;
   syncOfflineSecretCharacter: () => void;
+  syncOfflineEnemySkins: () => void;
+  syncCameraPerspective: () => void;
   selectWeapon: (idx: number) => void;
   cycleNextWeapon: () => void;
   setLoadout: (nextLoadout: WeaponId[]) => void;
@@ -697,6 +700,16 @@ export default function App() {
   const [spinInitialBannerId, setSpinInitialBannerId] = useState<SpinBannerId | undefined>(undefined);
   const [showSkinsModal, setShowSkinsModal] = useState(false);
   const [showClassicSecretCharModal, setShowClassicSecretCharModal] = useState(false);
+  const [cameraViewMode, setCameraViewMode] = useState<'1p' | '3p'>(() => {
+    try {
+      const saved = window.localStorage.getItem('bodycam_camera_view_v1');
+      return saved === '3p' ? '3p' : '1p';
+    } catch {
+      return '1p';
+    }
+  });
+  const cameraViewModeRef = useRef<'1p' | '3p'>(cameraViewMode);
+  cameraViewModeRef.current = cameraViewMode;
   const [cosmeticsState, setCosmeticsState] = useState<CosmeticsState>(() => loadCosmeticsState());
   const cosmeticsStateRef = useRef<CosmeticsState>(cosmeticsState);
   const [infernoEdgeFlash, setInfernoEdgeFlash] = useState<'none' | 'normal' | 'headshot'>('none');
@@ -2023,19 +2036,43 @@ export default function App() {
     engineApiRef.current?.syncOfflineSecretCharacter();
   }, []);
 
+  const handleSetSecretEnemySkinEnabled = useCallback((enabled: boolean) => {
+    const next = setSecretEnemySkinEnabled(cosmeticsStateRef.current, enabled);
+    cosmeticsStateRef.current = next;
+    saveCosmeticsState(next);
+    setCosmeticsState(next);
+    engineApiRef.current?.syncOfflineEnemySkins();
+  }, []);
+
+  const toggleCameraViewMode = useCallback(() => {
+    const next: '1p' | '3p' = cameraViewModeRef.current === '3p' ? '1p' : '3p';
+    cameraViewModeRef.current = next;
+    setCameraViewMode(next);
+    try {
+      window.localStorage.setItem('bodycam_camera_view_v1', next);
+    } catch {
+      // ignore storage quota errors
+    }
+    engineApiRef.current?.syncCameraPerspective();
+  }, []);
+  const toggleCameraViewModeRef = useRef(toggleCameraViewMode);
+  toggleCameraViewModeRef.current = toggleCameraViewMode;
+
   useEffect(() => {
     const onSecretAction = (ev: Event) => {
-      const detail = (ev as CustomEvent<{ type?: string; equipped?: boolean }>).detail;
+      const detail = (ev as CustomEvent<{ type?: string; equipped?: boolean; enabled?: boolean }>).detail;
       if (!detail || typeof detail !== 'object') return;
       if (detail.type === 'unlock') {
         handleUnlockSecretCharacter();
       } else if (detail.type === 'equip') {
         handleSetSecretCharacterEquipped(Boolean(detail.equipped));
+      } else if (detail.type === 'enemy_skin') {
+        handleSetSecretEnemySkinEnabled(Boolean(detail.enabled));
       }
     };
     window.addEventListener(SECRET_CHARACTER_ACTION_EVENT, onSecretAction);
     return () => window.removeEventListener(SECRET_CHARACTER_ACTION_EVENT, onSecretAction);
-  }, [handleUnlockSecretCharacter, handleSetSecretCharacterEquipped]);
+  }, [handleUnlockSecretCharacter, handleSetSecretCharacterEquipped, handleSetSecretEnemySkinEnabled]);
 
   const openModalUrgent = useCallback((modalKey: string, openFn: () => void) => {
     markModalOpenStart(modalKey);
@@ -5290,6 +5327,10 @@ export default function App() {
       alertTimer: number;
       currentYaw: number;
       recoilKickZ: number;
+      secretVisualHideMeshes: THREE.Object3D[];
+      secretHitboxSwapMeshes: THREE.Mesh[];
+      secretCharVisual: LoadedSecretCharacter | null;
+      secretCharAbortCtrl: AbortController | null;
     }
 
     const enemies: EnemyBot[] = [];
@@ -5496,7 +5537,111 @@ export default function App() {
       return merged;
     }
 
+    // Shared invisible material used when offline secret enemy skin is active so exact raycast hitboxes stay 100% intact
+    const botHiddenHitboxMat = new THREE.MeshBasicMaterial({
+      colorWrite: false,
+      depthWrite: false,
+      transparent: true,
+      opacity: 0,
+    });
+
+    function isOfflineSecretEnemySkinActive(): boolean {
+      return (
+        !peerManager.getRoom() &&
+        !isOgModeRef.current &&
+        cosmeticsStateRef.current.secretCharacterUnlocked === true &&
+        cosmeticsStateRef.current.secretEnemySkinEnabled === true
+      );
+    }
+
+    function setBotDefaultVisualsMasked(e: EnemyBot, masked: boolean) {
+      for (let i = 0; i < e.secretVisualHideMeshes.length; i++) {
+        e.secretVisualHideMeshes[i].visible = !masked;
+      }
+      for (let i = 0; i < e.secretHitboxSwapMeshes.length; i++) {
+        const mesh = e.secretHitboxSwapMeshes[i];
+        if (masked) {
+          if (!mesh.userData.__origBotMat) {
+            mesh.userData.__origBotMat = mesh.material;
+          }
+          mesh.material = botHiddenHitboxMat;
+          mesh.castShadow = false;
+        } else if (mesh.userData.__origBotMat) {
+          mesh.material = mesh.userData.__origBotMat as THREE.Material;
+          delete mesh.userData.__origBotMat;
+          if (mesh === e.torsoMesh || mesh === e.headMesh) {
+            mesh.castShadow = !isSoftwareGl;
+          }
+        }
+      }
+    }
+
+    function removeOfflineEnemySecretSkin(e: EnemyBot) {
+      if (e.secretCharAbortCtrl) {
+        e.secretCharAbortCtrl.abort();
+        e.secretCharAbortCtrl = null;
+      }
+      if (e.secretCharVisual) {
+        e.root.remove(e.secretCharVisual.root);
+        e.secretCharVisual.dispose();
+        e.secretCharVisual = null;
+      }
+      setBotDefaultVisualsMasked(e, false);
+    }
+
+    function applyOfflineEnemySecretSkin(e: EnemyBot) {
+      if (!isOfflineSecretEnemySkinActive() || !e.alive) {
+        removeOfflineEnemySecretSkin(e);
+        return;
+      }
+      if (e.secretCharVisual) {
+        setBotDefaultVisualsMasked(e, true);
+        e.secretCharVisual.root.visible = true;
+        return;
+      }
+      if (e.secretCharAbortCtrl) return;
+      const ctrl = new AbortController();
+      e.secretCharAbortCtrl = ctrl;
+
+      void instantiateSecretCharacter({
+        targetHeight: 1.76,
+        maxAnisotropy: maxAniso,
+        signal: ctrl.signal,
+      }).then((inst) => {
+        if (e.secretCharAbortCtrl === ctrl) {
+          e.secretCharAbortCtrl = null;
+        }
+        const stillValid =
+          !ctrl.signal.aborted &&
+          e.alive &&
+          enemies.includes(e) &&
+          isOfflineSecretEnemySkinActive();
+        if (!inst || !stillValid) {
+          inst?.dispose();
+          return;
+        }
+        e.secretCharVisual = inst;
+        inst.root.position.set(0, 0, 0);
+        inst.root.rotation.set(0, 0, 0);
+        e.root.add(inst.root);
+        setBotDefaultVisualsMasked(e, true);
+      });
+    }
+
+    function syncOfflineEnemySkins() {
+      const enabled = isOfflineSecretEnemySkinActive();
+      for (let i = 0; i < enemies.length; i++) {
+        const e = enemies[i];
+        if (enabled && e.alive) {
+          applyOfflineEnemySecretSkin(e);
+        } else {
+          removeOfflineEnemySecretSkin(e);
+        }
+      }
+    }
+
     function disposeEnemyBot(e: EnemyBot) {
+      removeOfflineEnemySecretSkin(e);
       christmasGameplayFx.detachBot(e);
       scene.remove(e.root);
       e.bodyMat.dispose();
@@ -5531,6 +5676,8 @@ export default function App() {
 
       const bodyMat = new THREE.MeshStandardMaterial({ color: cfg.color, roughness: 0.68, metalness: 0.18 });
       const fadeHideMeshes: THREE.Object3D[] = [];
+      const secretVisualHideMeshes: THREE.Object3D[] = [];
+      const secretHitboxSwapMeshes: THREE.Mesh[] = [];
 
       // Articulated Left & Right Legs (2 draw calls each instead of 4, exact limb hitbox bounds preserved)
       function buildLeg(xOffset: number): THREE.Group {
@@ -5540,6 +5687,7 @@ export default function App() {
         const gearMesh = new THREE.Mesh(sharedBotGeos.legGear, botArmorGearMat);
         legGroup.add(uniformMesh, gearMesh);
         fadeHideMeshes.push(gearMesh);
+        secretHitboxSwapMeshes.push(uniformMesh, gearMesh);
         return legGroup;
       }
 
@@ -5550,20 +5698,24 @@ export default function App() {
       const torso = new THREE.Mesh(sharedBotGeos.torso, bodyMat);
       torso.position.set(0, 1.16, 0);
       torso.castShadow = !isSoftwareGl;
+      secretHitboxSwapMeshes.push(torso);
 
       const armorRigMesh = new THREE.Mesh(getBotTorsoArmorGeo(typeKey), botArmorGearMat);
       fadeHideMeshes.push(armorRigMesh);
+      secretVisualHideMeshes.push(armorRigMesh);
 
       // Head + Single Merged Ballistic Helmet/NVG Mesh + Shared Redacted Face
       const head = new THREE.Mesh(sharedBotGeos.head, bodyMat);
       head.position.set(0, 1.78, 0);
       head.castShadow = !isSoftwareGl;
+      secretHitboxSwapMeshes.push(head);
 
       const helmetMesh = new THREE.Mesh(getBotHelmetGeo(typeKey), botArmorGearMat);
       const faceMosaic = new THREE.Mesh(sharedBotGeos.faceMosaic, getBotFaceMat(typeKey));
       faceMosaic.position.set(0, -0.02, 0.182);
       head.add(helmetMesh, faceMosaic);
       fadeHideMeshes.push(helmetMesh, faceMosaic);
+      secretVisualHideMeshes.push(helmetMesh, faceMosaic);
 
       // Articulated Arms holding the 3D Rifle in Tactical Ready Stance
       const armL = new THREE.Group();
@@ -5576,6 +5728,7 @@ export default function App() {
       foreArmL.rotation.set(-1.35, 0.52, 0);
       armL.add(upperArmL, foreArmL);
       fadeHideMeshes.push(foreArmL);
+      secretHitboxSwapMeshes.push(upperArmL, foreArmL);
 
       const armR = new THREE.Group();
       armR.position.set(0.36, 1.38, 0.05);
@@ -5587,10 +5740,12 @@ export default function App() {
       foreArmR.rotation.set(-1.25, -0.2, 0);
       armR.add(upperArmR, foreArmR);
       fadeHideMeshes.push(foreArmR);
+      secretHitboxSwapMeshes.push(upperArmR, foreArmR);
 
       const { weaponGroup, weaponBodyMesh, muzzleFlash } = buildBotWeaponModel(typeKey);
       weaponGroup.position.set(0.16, 1.22, 0.32);
       fadeHideMeshes.push(weaponBodyMesh);
+      secretVisualHideMeshes.push(weaponBodyMesh);
 
       // Contact shadow disc at bot feet (shared material & geometry)
       const shadowDisc = new THREE.Mesh(sharedBotGeos.shadowDisc, sharedBotShadowMat);
@@ -5651,6 +5806,10 @@ export default function App() {
         alertTimer: 0,
         currentYaw: Math.random() * Math.PI * 2,
         recoilKickZ: 0,
+        secretVisualHideMeshes,
+        secretHitboxSwapMeshes,
+        secretCharVisual: null,
+        secretCharAbortCtrl: null,
       };
 
       head.userData = { enemy, isHead: true, bodyPart: 'head' as HitBodyPart };
@@ -5664,6 +5823,9 @@ export default function App() {
       });
       enemies.push(enemy);
       christmasGameplayFx.attachBot(enemy);
+      if (isOfflineSecretEnemySkinActive()) {
+        applyOfflineEnemySecretSkin(enemy);
+      }
       rebuildEnemyHitboxes();
       return enemy;
     }
@@ -6688,7 +6850,7 @@ export default function App() {
       setIsTempestAdsSight(sightMode.showTempestSight2D);
 
       if (screenStateRef.current === 'playing' || screenStateRef.current === 'paused') {
-        weaponPivot.visible = view.showWeaponPivot;
+        weaponPivot.visible = view.showWeaponPivot && !isThirdPersonActiveNow();
       }
       if (w) {
         w.model.group.visible = view.showWeaponModel;
@@ -7445,7 +7607,13 @@ export default function App() {
       muzzleFlashGroup.visible = !(isADS && w.id === 'sniper') && animProfile.flashScale > 0;
       muzzleFlashTimer = animProfile.flashDurationSec;
 
-      const worldMuzzle = _worldMuzzle.copy(w.model.muzzlePos).applyMatrix4(weaponRecoilGroup.matrixWorld);
+      const worldMuzzle = isThirdPersonActiveNow()
+        ? _worldMuzzle.set(
+            player.pos.x + Math.cos(player.yaw) * 0.28 - Math.sin(player.yaw) * 0.45,
+            player.pos.y + Math.max(1.05, currentEyeHeight * 0.84),
+            player.pos.z - Math.sin(player.yaw) * 0.28 - Math.cos(player.yaw) * 0.45
+          )
+        : _worldMuzzle.copy(w.model.muzzlePos).applyMatrix4(weaponRecoilGroup.matrixWorld);
       const shotFxCfg = getInfernoFxConfig();
       if (w.id === 'ak47' && localShotCos.ak === LEGENDARY_AK47_ID && !shotFxCfg.disabled) {
         const allow = computeRemainingParticleAllowance(
@@ -8315,8 +8483,8 @@ export default function App() {
           if (!e.repeat) {
             void voiceManager.setPushToTalkActive(true);
           }
-        } else {
-          cycleManualLean();
+        } else if (!e.repeat) {
+          toggleCameraViewModeRef.current();
         }
       }
       else if (e.code === 'KeyE') activateAdrenalinePower();
@@ -10138,7 +10306,178 @@ export default function App() {
       setDeferredSkinNoticeFa(null);
     };
 
+    // Third-Person (3P) camera scratch math & local player character representation (zero per-frame allocations)
+    const _tpPivot = new THREE.Vector3();
+    const _tpForward = new THREE.Vector3();
+    const _tpRight = new THREE.Vector3();
+    const _tpDesiredCam = new THREE.Vector3();
+    const _tpRayDir = new THREE.Vector3();
+    const _tpFinalCam = new THREE.Vector3();
+    const _tpSmoothedCam = new THREE.Vector3();
+    const _tpCamRaycaster = new THREE.Raycaster();
+    const _tpCamHitsScratch: THREE.Intersection[] = [];
+    let tpCamInitialized = false;
+    let localPlayer3pWalkPhase = 0;
+
+    const localPlayer3pGroup = new THREE.Group();
+    localPlayer3pGroup.name = 'local_player_3p_root';
+    localPlayer3pGroup.visible = false;
+    scene.add(localPlayer3pGroup);
+
+    // Lightweight default 3P tactical soldier reusing sharedBotGeos (0 extra geometries)
+    const localPlayer3pBodyMat = new THREE.MeshStandardMaterial({
+      color: 0x2f4858,
+      roughness: 0.72,
+      metalness: 0.18,
+    });
+    const localPlayer3pDefaultVisual = (() => {
+      const group = new THREE.Group();
+      const legL = new THREE.Group();
+      legL.position.set(-0.17, 0.78, 0);
+      legL.add(
+        new THREE.Mesh(sharedBotGeos.legUniform, localPlayer3pBodyMat),
+        new THREE.Mesh(sharedBotGeos.legGear, botArmorGearMat)
+      );
+      const legR = new THREE.Group();
+      legR.position.set(0.17, 0.78, 0);
+      legR.add(
+        new THREE.Mesh(sharedBotGeos.legUniform, localPlayer3pBodyMat),
+        new THREE.Mesh(sharedBotGeos.legGear, botArmorGearMat)
+      );
+      const torso = new THREE.Mesh(sharedBotGeos.torso, localPlayer3pBodyMat);
+      torso.position.set(0, 1.16, 0);
+      const armor = new THREE.Mesh(getBotTorsoArmorGeo('assault'), botArmorGearMat);
+      const head = new THREE.Mesh(sharedBotGeos.head, localPlayer3pBodyMat);
+      head.position.set(0, 1.78, 0);
+      head.add(new THREE.Mesh(getBotHelmetGeo('assault'), botArmorGearMat));
+      const armL = new THREE.Group();
+      armL.position.set(-0.36, 1.38, 0.05);
+      const upperL = new THREE.Mesh(sharedBotGeos.upperArm, localPlayer3pBodyMat);
+      upperL.position.set(0.06, -0.15, 0.08);
+      armL.add(upperL);
+      const armR = new THREE.Group();
+      armR.position.set(0.36, 1.38, 0.05);
+      const upperR = new THREE.Mesh(sharedBotGeos.upperArm, localPlayer3pBodyMat);
+      upperR.position.set(-0.06, -0.15, 0.08);
+      armR.add(upperR);
+      const rifle = new THREE.Mesh(getBotWeaponMergedGeo('assault'), botWeaponMergedMat);
+      rifle.position.set(0.16, 1.22, 0.3);
+      group.add(legL, legR, torso, armor, head, armL, armR, rifle);
+      localPlayer3pGroup.add(group);
+      return { group, legL, legR, armL, armR };
+    })();
+
+    let localPlayer3pSecretChar: LoadedSecretCharacter | null = null;
+    let localPlayer3pSecretAbort: AbortController | null = null;
+    let localPlayer3pSecretLoading = false;
+
+    function isLocal3pSecretAvatarAllowed(): boolean {
+      return (
+        !peerManager.getRoom() &&
+        !isOgModeRef.current &&
+        cosmeticsStateRef.current.secretCharacterUnlocked === true &&
+        cosmeticsStateRef.current.secretCharacterEquipped === true
+      );
+    }
+
+    function disposeLocalPlayer3pCharacter() {
+      if (localPlayer3pSecretAbort) {
+        localPlayer3pSecretAbort.abort();
+        localPlayer3pSecretAbort = null;
+      }
+      localPlayer3pSecretLoading = false;
+      if (localPlayer3pSecretChar) {
+        localPlayer3pGroup.remove(localPlayer3pSecretChar.root);
+        localPlayer3pSecretChar.dispose();
+        localPlayer3pSecretChar = null;
+      }
+      localPlayer3pBodyMat.dispose();
+      scene.remove(localPlayer3pGroup);
+    }
+
+    function syncLocalPlayer3pAvatar() {
+      const wantSecret =
+        screenStateRef.current === 'playing' &&
+        cameraViewModeRef.current === '3p' &&
+        isLocal3pSecretAvatarAllowed();
+
+      if (!wantSecret) {
+        if (localPlayer3pSecretAbort) {
+          localPlayer3pSecretAbort.abort();
+          localPlayer3pSecretAbort = null;
+        }
+        localPlayer3pSecretLoading = false;
+        if (localPlayer3pSecretChar) {
+          localPlayer3pGroup.remove(localPlayer3pSecretChar.root);
+          localPlayer3pSecretChar.dispose();
+          localPlayer3pSecretChar = null;
+        }
+        localPlayer3pDefaultVisual.group.visible = true;
+        return;
+      }
+
+      if (localPlayer3pSecretChar) {
+        localPlayer3pDefaultVisual.group.visible = false;
+        localPlayer3pSecretChar.root.visible = true;
+        return;
+      }
+
+      if (localPlayer3pSecretLoading) return;
+      localPlayer3pSecretLoading = true;
+      const ctrl = new AbortController();
+      localPlayer3pSecretAbort = ctrl;
+
+      void instantiateSecretCharacter({
+        targetHeight: 1.72,
+        maxAnisotropy: maxAniso,
+        signal: ctrl.signal,
+      }).then((inst) => {
+        if (localPlayer3pSecretAbort === ctrl) {
+          localPlayer3pSecretAbort = null;
+        }
+        localPlayer3pSecretLoading = false;
+        const stillValid =
+          !ctrl.signal.aborted &&
+          screenStateRef.current === 'playing' &&
+          cameraViewModeRef.current === '3p' &&
+          isLocal3pSecretAvatarAllowed();
+        if (!inst || !stillValid) {
+          inst?.dispose();
+          return;
+        }
+        localPlayer3pSecretChar = inst;
+        inst.root.position.set(0, 0, 0);
+        inst.root.rotation.set(0, 0, 0);
+        localPlayer3pGroup.add(inst.root);
+        localPlayer3pDefaultVisual.group.visible = false;
+      });
+    }
+
+    function isThirdPersonActiveNow(): boolean {
+      if (cameraViewModeRef.current !== '3p' || isLocalSpectating) return false;
+      const v = getCurrentResolvedView();
+      return (
+        !v.sightMode.showSniperScope2D &&
+        !v.sightMode.showEclipseSight2D &&
+        !v.sightMode.showTempestSight2D
+      );
+    }
+
+    function syncCameraPerspective() {
+      tpCamInitialized = false;
+      syncLocalPlayer3pAvatar();
+      syncOfflineSecretCharacter();
+      syncSniperScopeState();
+      if (screenStateRef.current === 'playing') {
+        showCenterAlert(
+          cameraViewModeRef.current === '3p' ? 'نمای سوم‌شخص (3P)' : 'نمای اول‌شخص (1P)',
+          1100
+        );
+      }
+    }
+
     // Strictly Offline/Practice cosmetic character (never loaded before unlock+equip, never active in online rooms)
+    // Shown as a spawn companion in 1P; in 3P the player's own 3P avatar renders the equipped character directly.
     let secretCharOfflineInstance: LoadedSecretCharacter | null = null;
     let secretCharAbortCtrl: AbortController | null = null;
     let secretCharLoading = false;
@@ -10168,14 +10507,16 @@ export default function App() {
     }
 
     function syncOfflineSecretCharacter() {
-      const shouldShow =
+      syncLocalPlayer3pAvatar();
+      const shouldShowCompanion =
         screenStateRef.current === 'playing' &&
+        cameraViewModeRef.current === '1p' &&
         !peerManager.getRoom() &&
         !isOgModeRef.current &&
         cosmeticsStateRef.current.secretCharacterUnlocked === true &&
         cosmeticsStateRef.current.secretCharacterEquipped === true;
 
-      if (!shouldShow) {
+      if (!shouldShowCompanion) {
         disposeOfflineSecretCharacter();
         return;
       }
@@ -10191,7 +10532,7 @@ export default function App() {
       const ctrl = new AbortController();
       secretCharAbortCtrl = ctrl;
 
-      void loadSecretCharacterModel({
+      void instantiateSecretCharacter({
         targetHeight: 1.72,
         maxAnisotropy: maxAniso,
         signal: ctrl.signal,
@@ -10203,6 +10544,7 @@ export default function App() {
         const stillValid =
           !ctrl.signal.aborted &&
           screenStateRef.current === 'playing' &&
+          cameraViewModeRef.current === '1p' &&
           !peerManager.getRoom() &&
           !isOgModeRef.current &&
           cosmeticsStateRef.current.secretCharacterUnlocked === true &&
@@ -10451,6 +10793,8 @@ export default function App() {
         setShowClassicSecretCharModal(false);
         clearMatchCosmeticsLock();
         disposeOfflineSecretCharacter();
+        localPlayer3pGroup.visible = false;
+        tpCamInitialized = false;
         screenStateRef.current = 'title';
         document.body.dataset.state = 'title';
         setScreenState('title');
@@ -10474,6 +10818,13 @@ export default function App() {
       },
       syncOfflineSecretCharacter: () => {
         syncOfflineSecretCharacter();
+        syncLocalPlayer3pAvatar();
+      },
+      syncOfflineEnemySkins: () => {
+        syncOfflineEnemySkins();
+      },
+      syncCameraPerspective: () => {
+        syncCameraPerspective();
       },
       selectWeapon: (idx: number) => {
         sound.unlock();
@@ -12030,9 +12381,19 @@ export default function App() {
         leanOffsetZ *= 0.35;
       }
 
+      const viewNow = getCurrentResolvedView();
+      const thirdPersonNow =
+        cameraViewModeRef.current === '3p' &&
+        !isLocalSpectating &&
+        !viewNow.sightMode.showSniperScope2D &&
+        !viewNow.sightMode.showEclipseSight2D &&
+        !viewNow.sightMode.showTempestSight2D;
+
       if (isLocalSpectating) {
         weaponPivot.visible = false;
         laserDotMesh.visible = false;
+        localPlayer3pGroup.visible = false;
+        tpCamInitialized = false;
         const specOp = spectateTargetId ? remoteOperators.get(spectateTargetId) : undefined;
         if (specOp && specOp.root.visible) {
           const opYaw = specOp.root.rotation.y;
@@ -12061,7 +12422,94 @@ export default function App() {
           camera.position.set(player.pos.x, player.pos.y + 3.6, player.pos.z);
           camera.lookAt(0, 1.2, 0);
         }
+      } else if (thirdPersonNow) {
+        // Hide floating FPS viewmodel and show full player character model synced to movement/yaw
+        weaponPivot.visible = false;
+        localPlayer3pGroup.visible = player.hp > 0;
+        localPlayer3pGroup.position.set(player.pos.x, player.pos.y, player.pos.z);
+        // Character models face +Z; player forward is (-sin(yaw), 0, -cos(yaw)), so +PI faces away from 3P camera
+        localPlayer3pGroup.rotation.set(0, player.yaw + Math.PI, 0);
+
+        const horizSpeed = Math.hypot(player.vel.x, player.vel.z);
+        const speed01 = Math.min(1.15, horizSpeed / 5.2);
+        const isAirborne = !player.onGround;
+        if (localPlayer3pSecretChar && isLocal3pSecretAvatarAllowed()) {
+          localPlayer3pDefaultVisual.group.visible = false;
+          localPlayer3pSecretChar.root.visible = true;
+          localPlayer3pSecretChar.update(dt, speed01, isAirborne);
+        } else {
+          if (localPlayer3pSecretChar) {
+            localPlayer3pSecretChar.root.visible = false;
+          }
+          localPlayer3pDefaultVisual.group.visible = true;
+          localPlayer3pWalkPhase += dt * (speed01 > 0.05 ? 6.4 + speed01 * 4.8 : 1.8);
+          const legSwing = speed01 > 0.05 ? Math.sin(localPlayer3pWalkPhase) * 0.56 * Math.min(1, speed01) : 0;
+          localPlayer3pDefaultVisual.legL.rotation.x = legSwing;
+          localPlayer3pDefaultVisual.legR.rotation.x = -legSwing;
+          localPlayer3pDefaultVisual.armL.rotation.x = -0.35 - legSwing * 0.35;
+          localPlayer3pDefaultVisual.armR.rotation.x = -0.35 + legSwing * 0.35;
+        }
+
+        // Over-the-right-shoulder camera with wall/obstacle collision pullback raycast
+        const tpYaw = player.yaw + camRecoilYaw;
+        const tpPitch = Math.max(-1.05, Math.min(1.05, player.pitch + camRecoilPitch));
+        const cosP = Math.cos(tpPitch);
+        _tpForward.set(-Math.sin(tpYaw) * cosP, Math.sin(tpPitch), -Math.cos(tpYaw) * cosP).normalize();
+        _tpRight.set(Math.cos(tpYaw), 0, -Math.sin(tpYaw));
+
+        const pivotY = player.pos.y + Math.max(1.12, currentEyeHeight * 0.96);
+        _tpPivot.set(player.pos.x, pivotY, player.pos.z);
+
+        const rightOffset = isADS ? 0.58 : 0.52;
+        const upOffset = 0.16;
+        const desiredDist = isADS ? 2.15 : 3.25;
+        _tpDesiredCam
+          .copy(_tpPivot)
+          .addScaledVector(_tpRight, rightOffset)
+          .addScaledVector(_tpForward, -desiredDist);
+        _tpDesiredCam.y += upOffset;
+
+        _tpRayDir.subVectors(_tpDesiredCam, _tpPivot);
+        const fullRayDist = _tpRayDir.length();
+        let hitWall = false;
+        if (fullRayDist > 0.05) {
+          _tpRayDir.divideScalar(fullRayDist);
+          _tpCamRaycaster.set(_tpPivot, _tpRayDir);
+          _tpCamRaycaster.far = fullRayDist + 0.12;
+          _tpCamHitsScratch.length = 0;
+          const tpHits = _tpCamRaycaster.intersectObjects(shootableEnvironment, false, _tpCamHitsScratch);
+          if (tpHits.length > 0) {
+            hitWall = true;
+            const safeDist = Math.max(0.42, tpHits[0].distance - 0.28);
+            _tpFinalCam.copy(_tpPivot).addScaledVector(_tpRayDir, safeDist);
+          } else {
+            _tpFinalCam.copy(_tpDesiredCam);
+          }
+        } else {
+          _tpFinalCam.copy(_tpDesiredCam);
+        }
+        _tpFinalCam.y = Math.max(player.pos.y + 0.38, _tpFinalCam.y);
+
+        if (!tpCamInitialized) {
+          _tpSmoothedCam.copy(_tpFinalCam);
+          tpCamInitialized = true;
+        } else {
+          // Pull in fast on obstacle hit to eliminate wall clipping; ease out smoothly in open space
+          const followRate = hitWall ? 28 : 15;
+          const alpha = 1 - Math.exp(-followRate * dt);
+          _tpSmoothedCam.lerp(_tpFinalCam, alpha);
+        }
+
+        camera.position.copy(_tpSmoothedCam);
+        camera.rotation.y = tpYaw + (Math.random() - 0.5) * camMotion.shakeAmp * 0.5;
+        camera.rotation.x = tpPitch + (Math.random() - 0.5) * camMotion.shakeAmp * 0.5;
+        camera.rotation.z = camRoll * 0.25;
       } else {
+        localPlayer3pGroup.visible = false;
+        tpCamInitialized = false;
+        if (screenStateRef.current === 'playing' || screenStateRef.current === 'paused') {
+          weaponPivot.visible = viewNow.showWeaponPivot;
+        }
         const swayWorldX = Math.cos(player.yaw) * camMotion.offsetX;
         const swayWorldZ = -Math.sin(player.yaw) * camMotion.offsetX;
         camera.position.set(
@@ -12077,7 +12525,6 @@ export default function App() {
         camera.rotation.z = camRoll;
       }
 
-      const viewNow = getCurrentResolvedView();
       const targetFov = computeTargetFovForView({
         baseFov,
         adsFovDelta: w.adsFovDelta,
@@ -12855,6 +13302,9 @@ export default function App() {
           pose.weaponPosZ - e.recoilKickZ
         );
         e.weaponGroup.rotation.set(pose.weaponPitch, pose.weaponYaw, pose.weaponRoll);
+        if (e.secretCharVisual) {
+          e.secretCharVisual.update(dt, botIsMoving ? Math.min(1, e.speed / 4.2) : 0, false);
+        }
 
         e.fireTimer -= dt;
         // Bot only fires once rifle has transitioned into shouldered combat readiness (combatBlend > 0.65)
@@ -13131,7 +13581,14 @@ export default function App() {
         if (peerManager.getRoom()) {
           disposeOfflineSecretCharacter();
         } else {
-          secretCharOfflineInstance.update(dt);
+          secretCharOfflineInstance.update(dt, 0, false);
+        }
+      }
+      if (peerManager.getRoom() && enemies.length > 0) {
+        for (let ei = 0; ei < enemies.length; ei++) {
+          if (enemies[ei].secretCharVisual || enemies[ei].secretCharAbortCtrl) {
+            removeOfflineEnemySecretSkin(enemies[ei]);
+          }
         }
       }
 
@@ -13267,6 +13724,7 @@ export default function App() {
       scene.remove(adBillboardGroup);
       disposeChristmasMapDecor();
       disposeOfflineSecretCharacter();
+      disposeLocalPlayer3pCharacter();
       christmasGameplayFx.dispose();
       clearArenaMap();
       enemies.forEach((e) => disposeEnemyBot(e));
@@ -13283,6 +13741,7 @@ export default function App() {
       botArmorGearMat.dispose();
       botWeaponMergedMat.dispose();
       botStaticDarkGearMat.dispose();
+      botHiddenHitboxMat.dispose();
       botFlashGeo.dispose();
       botFlashMat.dispose();
       sharedBotShadowMat.dispose();
@@ -13981,6 +14440,9 @@ export default function App() {
         case 'SET_SECRET_CHARACTER_EQUIPPED':
           handleSetSecretCharacterEquipped(action.equipped);
           break;
+        case 'SET_SECRET_CHARACTER_ENEMY_SKIN':
+          handleSetSecretEnemySkinEnabled(action.enabled);
+          break;
         case 'CLAIM_DAILY_MISSION': {
           const res = claimDailyMissionReward(dailyMissionsStateRef.current, action.missionId);
           dailyMissionsStateRef.current = res.state;
@@ -14119,6 +14581,7 @@ export default function App() {
       handleEquipRewardFromRedeem,
       handleUnlockSecretCharacter,
       handleSetSecretCharacterEquipped,
+      handleSetSecretEnemySkinEnabled,
       handleEquipCosmetic,
       handleUiFeedback,
     ]
@@ -14526,6 +14989,47 @@ export default function App() {
               <line x1="3" y1="12" x2="3.01" y2="12" />
               <line x1="3" y1="18" x2="3.01" y2="18" />
             </svg>
+          </button>
+        )}
+        {(screenState === 'playing' || screenState === 'paused') && (
+          <button
+            id="btn-top-camera-view"
+            data-testid="btn-top-camera-view"
+            type="button"
+            title="تغییر نمای دوربین (1P / 3P — کلید V)"
+            aria-label="Toggle First-Person or Third-Person Camera"
+            aria-pressed={cameraViewMode === '3p'}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              toggleCameraViewMode();
+            }}
+            style={{
+              height: '36px',
+              minWidth: '46px',
+              padding: '0 9px',
+              borderRadius: '10px',
+              border:
+                cameraViewMode === '3p'
+                  ? '1px solid rgba(45, 212, 191, 0.78)'
+                  : '1px solid rgba(255, 255, 255, 0.22)',
+              background:
+                cameraViewMode === '3p'
+                  ? 'rgba(13, 148, 136, 0.85)'
+                  : 'rgba(12, 18, 28, 0.74)',
+              color: '#f8fafc',
+              fontSize: '12px',
+              fontWeight: 800,
+              letterSpacing: '0.04em',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: '4px',
+              cursor: 'pointer',
+              transition: 'transform 120ms ease, opacity 120ms ease',
+              touchAction: 'manipulation',
+            }}
+          >
+            <span dir="ltr">{cameraViewMode === '3p' ? '3P' : '1P'}</span>
           </button>
         )}
         <button
@@ -17876,8 +18380,10 @@ export default function App() {
                 reducedMotion={reducedMotion}
                 secretCharacterUnlocked={Boolean(cosmeticsState.secretCharacterUnlocked)}
                 secretCharacterEquipped={Boolean(cosmeticsState.secretCharacterEquipped)}
+                secretEnemySkinEnabled={Boolean(cosmeticsState.secretEnemySkinEnabled)}
                 onUnlockSecretCharacter={handleUnlockSecretCharacter}
                 onSetSecretCharacterEquipped={handleSetSecretCharacterEquipped}
+                onSetSecretEnemySkinEnabled={handleSetSecretEnemySkinEnabled}
                 onUnlockReward={handleUnlockRewardFromRedeem}
                 onEquipReward={handleEquipRewardFromRedeem}
                 onPlayRevealSound={(rarity) => engineApiRef.current?.playSpinReveal(rarity || 'legendary')}
@@ -18224,6 +18730,51 @@ export default function App() {
                   <SecretCharacterPreview3D compact reducedMotion={reducedMotion} />
                 </Suspense>
               </div>
+              <button
+                type="button"
+                data-testid="classic-secret-char-enemy-skin-toggle"
+                aria-pressed={Boolean(cosmeticsState.secretEnemySkinEnabled)}
+                onClick={() =>
+                  handleSetSecretEnemySkinEnabled(!cosmeticsState.secretEnemySkinEnabled)
+                }
+                style={{
+                  width: '100%',
+                  marginTop: '10px',
+                  padding: '9px 12px',
+                  borderRadius: '10px',
+                  border: cosmeticsState.secretEnemySkinEnabled
+                    ? '1px solid rgba(45, 212, 191, 0.65)'
+                    : '1px solid rgba(148, 163, 184, 0.28)',
+                  background: cosmeticsState.secretEnemySkinEnabled
+                    ? 'rgba(13, 148, 136, 0.22)'
+                    : 'rgba(15, 23, 42, 0.62)',
+                  color: '#f1f5f9',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '8px',
+                  fontSize: '12px',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                <span>اعمال اسکین مخفی روی دشمنان (حالت آفلاین)</span>
+                <span
+                  dir="ltr"
+                  style={{
+                    padding: '2px 8px',
+                    borderRadius: '999px',
+                    fontSize: '11px',
+                    fontWeight: 800,
+                    background: cosmeticsState.secretEnemySkinEnabled
+                      ? '#14b8a6'
+                      : 'rgba(148, 163, 184, 0.22)',
+                    color: cosmeticsState.secretEnemySkinEnabled ? '#042f2e' : '#cbd5e1',
+                  }}
+                >
+                  {cosmeticsState.secretEnemySkinEnabled ? 'ON' : 'OFF'}
+                </span>
+              </button>
               <div className="redeem-reveal-actions">
                 <button
                   type="button"
