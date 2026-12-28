@@ -159,11 +159,11 @@ function collectBones(root: THREE.Object3D): { bones: THREE.Object3D[]; skinnedM
 }
 
 function hasLeftTag(name: string): boolean {
-  return /(^|[\W_])(l|left)([\W_]|$)|left|mixamorigl/i.test(name);
+  return /(^|[\W_])(l|left)([\W_]|$)|left|mixamorigl|(hand|farm|uarm|clav|thigh|calf|foot|toe)l$/i.test(name);
 }
 
 function hasRightTag(name: string): boolean {
-  return /(^|[\W_])(r|right)([\W_]|$)|right|mixamorigr/i.test(name);
+  return /(^|[\W_])(r|right)([\W_]|$)|right|mixamorigr|(hand|farm|uarm|clav|thigh|calf|foot|toe)r$/i.test(name);
 }
 
 /**

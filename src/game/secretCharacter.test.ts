@@ -416,11 +416,20 @@ test('Procedural bone detector & animator lowers arms out of T-pose, mounts 3P w
   assert.equal(mixamoDetected.rightHand, mRightHand);
 });
 
-test('All 5 secret_*.glb models validate cleanly, 4 animated skins embed all 5 clips, and Morph Targets are preserved through optimizer + SkeletonUtils.clone + AnimationMixer', async () => {
-  // 1. Inspect ALL 5 real deployed GLB JSON chunks directly
+test('All 5 v7 secret_*.glb models embed all 8 exact clips and preserve Morph Targets through optimizer + SkeletonUtils.clone + AnimationMixer', async () => {
+  // 1. Inspect ALL 5 real deployed v7 GLB JSON chunks directly
   const repoRoot = path.resolve(import.meta.dirname, '../..');
-  const expectedAnimatedSkins = new Set(['hinata', 'gwen', 'tashigi', 'hancock']);
-  const expectedMorphSkins = new Set(['hinata', 'gwen', 'tashigi']);
+  const expectedMorphSkins = new Set(['hinata', 'gwen', 'nami', 'tashigi']);
+  const required8Clips = [
+    'Standing_Pose',
+    'Walk',
+    'Gun_Hold_Idle',
+    'Gun_Draw',
+    'Grenade_Draw',
+    'Weapon_Swap',
+    'Jump',
+    'Tactical_Slide',
+  ];
 
   for (const skin of SECRET_SKIN_REGISTRY) {
     const glbBuf = fs.readFileSync(path.join(repoRoot, 'public', skin.modelRelPath));
@@ -434,23 +443,20 @@ test('All 5 secret_*.glb models validate cleanly, 4 animated skins embed all 5 c
     const dummyClips = animNames.map((name) => new THREE.AnimationClip(name, 2.0, []));
     const resolved = resolveEmbeddedCharacterClips(dummyClips);
 
-    if (expectedAnimatedSkins.has(skin.id)) {
-      for (const reqClip of ['Walk', 'Gun_Hold_Idle', 'Tactical_Slide', 'Jump', 'Weapon_Swap']) {
-        assert.ok(
-          animNames.includes(reqClip),
-          `Skin "${skin.id}" missing "${reqClip}" clip, found ${JSON.stringify(animNames)}`
-        );
-      }
-      assert.equal(resolved.idleClip?.name, 'Gun_Hold_Idle');
-      assert.equal(resolved.walkClip?.name, 'Walk');
-      assert.equal(resolved.slideClip?.name, 'Tactical_Slide');
-      assert.equal(resolved.jumpClip?.name, 'Jump');
-      assert.equal(resolved.weaponSwapClip?.name, 'Weapon_Swap');
-    } else {
-      // Static fallback model (e.g. secret_nami.glb) safely resolves null clips without throwing
-      assert.equal(resolved.idleClip, null);
-      assert.equal(resolved.walkClip, null);
+    for (const reqClip of required8Clips) {
+      assert.ok(
+        animNames.includes(reqClip),
+        `Skin "${skin.id}" missing "${reqClip}" clip, found ${JSON.stringify(animNames)}`
+      );
     }
+    assert.equal(resolved.standingPoseClip?.name, 'Standing_Pose');
+    assert.equal(resolved.idleClip?.name, 'Gun_Hold_Idle');
+    assert.equal(resolved.walkClip?.name, 'Walk');
+    assert.equal(resolved.slideClip?.name, 'Tactical_Slide');
+    assert.equal(resolved.jumpClip?.name, 'Jump');
+    assert.equal(resolved.weaponSwapClip?.name, 'Weapon_Swap');
+    assert.equal(resolved.gunDrawClip?.name, 'Gun_Draw');
+    assert.equal(resolved.grenadeDrawClip?.name, 'Grenade_Draw');
 
     if (expectedMorphSkins.has(skin.id)) {
       const allTargetNames = new Set<string>();

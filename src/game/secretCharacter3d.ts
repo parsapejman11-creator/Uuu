@@ -317,9 +317,12 @@ export function normalizeSecretCharacterMaterials(
         const label = `${mat.name || ''} ${mesh.name || ''}`;
         const isHairOrCutout =
           THIN_CUTOUT_NAME_RE.test(label) ||
-          /hair_1_0_0_001/i.test(mat.name || '') ||
+          /hair_1_0_0_001|cloak|cape|glass|skirt/i.test(mat.name || '') ||
           mat.transparent ||
           mat.alphaMap !== null;
+        if (/glass/i.test(mat.name || '')) {
+          mesh.renderOrder = 3;
+        }
 
         mat.toneMapped = true;
         mat.metalness = 0.0;
@@ -532,7 +535,7 @@ export function optimizeSkinnedCharacterTemplate(root: THREE.Object3D): {
     }
     mesh.castShadow = false;
     mesh.receiveShadow = false;
-    mesh.frustumCulled = true;
+    mesh.frustumCulled = !(mesh as THREE.SkinnedMesh).isSkinnedMesh;
   });
 
   return {
@@ -585,11 +588,11 @@ function getWorldXRelativeToRoot(obj: THREE.Object3D, rootWorldX: number): numbe
 }
 
 function hasLeftTag(name: string): boolean {
-  return /(^|[\W_])(l|left)([\W_]|$)|left|mixamorigl/i.test(name);
+  return /(^|[\W_])(l|left)([\W_]|$)|left|mixamorigl|(hand|farm|uarm|clav|thigh|calf|foot|toe)l$/i.test(name);
 }
 
 function hasRightTag(name: string): boolean {
-  return /(^|[\W_])(r|right)([\W_]|$)|right|mixamorigr/i.test(name);
+  return /(^|[\W_])(r|right)([\W_]|$)|right|mixamorigr|(hand|farm|uarm|clav|thigh|calf|foot|toe)r$/i.test(name);
 }
 
 /**
@@ -1257,27 +1260,32 @@ export function disposeCharacterObject3D(root: THREE.Object3D): void {
 }
 
 export interface ResolvedEmbeddedClips {
+  standingPoseClip: THREE.AnimationClip | null;
   idleClip: THREE.AnimationClip | null;
   walkClip: THREE.AnimationClip | null;
   slideClip: THREE.AnimationClip | null;
   jumpClip: THREE.AnimationClip | null;
   weaponSwapClip: THREE.AnimationClip | null;
+  gunDrawClip: THREE.AnimationClip | null;
+  grenadeDrawClip: THREE.AnimationClip | null;
   clipNames: string[];
 }
 
 /**
- * Matches embedded GLB animation clips case-insensitively with partial-name fallback:
- * - `Gun_Hold_Idle` (idle/aiming/standing)
- * - `Walk` (locomotion / sprint)
- * - `Tactical_Slide` (one-shot tactical slide)
- * - `Jump` (one-shot jump takeoff/airborne)
- * - `Weapon_Swap` (one-shot weapon slot switch)
+ * Matches all 8 embedded v7 GLB animation clips case-insensitively with partial-name fallback:
+ * - `Standing_Pose`, `Gun_Hold_Idle`, `Walk`, `Tactical_Slide`, `Jump`, `Weapon_Swap`,
+ *   `Gun_Draw`, `Grenade_Draw`
  */
 export function resolveEmbeddedCharacterClips(
   clips: THREE.AnimationClip[]
 ): ResolvedEmbeddedClips {
   const safeClips = Array.isArray(clips) ? clips : [];
   const clipNames = safeClips.map((c) => c.name || '');
+
+  const standingPoseClip =
+    safeClips.find((c) => /^standing_?pose$/i.test(c.name || '')) ??
+    safeClips.find((c) => /standing/i.test(c.name || '')) ??
+    null;
 
   const idleClip =
     safeClips.find((c) => /^gun_?hold_?idle$/i.test(c.name || '')) ??
@@ -1303,29 +1311,36 @@ export function resolveEmbeddedCharacterClips(
 
   const weaponSwapClip =
     safeClips.find((c) => /^weapon_?swap$/i.test(c.name || '')) ??
-    safeClips.find((c) => /swap|switch|equip|draw/i.test(c.name || '')) ??
+    safeClips.find((c) => /swap|switch|equip/i.test(c.name || '')) ??
     null;
 
-  return { idleClip, walkClip, slideClip, jumpClip, weaponSwapClip, clipNames };
+  const gunDrawClip =
+    safeClips.find((c) => /^gun_?draw$/i.test(c.name || '')) ??
+    null;
+
+  const grenadeDrawClip =
+    safeClips.find((c) => /^grenade_?draw$/i.test(c.name || '')) ??
+    null;
+
+  return {
+    standingPoseClip,
+    idleClip,
+    walkClip,
+    slideClip,
+    jumpClip,
+    weaponSwapClip,
+    gunDrawClip,
+    grenadeDrawClip,
+    clipNames,
+  };
 }
 
-/**
- * Shared 5-clip `THREE.AnimationMixer` controller for animated secret skins (`Walk`,
- * `Gun_Hold_Idle`, `Tactical_Slide`, `Jump`, `Weapon_Swap`) with baked Morph Target
- * secondary motion (`UpperSoft_L/R`, `LowerSoft_L/R`, etc.).
- *
- * Guarantees:
- * - NEVER overwrites legs/arms/torso with procedural T-pose or stride math.
- * - Smooth `crossFadeTo` transitions across all 5 clips with safe fallbacks when a clip is absent.
- * - `Weapon_Swap` NEVER blocks shooting and cleanly cancels/resets if spammed, fired, or interrupted.
- * - Positions the active 3D weapon cleanly at the detected Right Hand bone pointing along aim.
- * - Zero per-frame heap allocations.
- */
 function createClipDrivenTpsAnimator(
   rootContainer: THREE.Object3D,
   model: THREE.Object3D,
   clips: THREE.AnimationClip[],
   options: {
+    skinId?: SecretSkinId;
     initialWeaponKind?: SecretCharWeaponKind;
     showHolsteredWeapon?: boolean;
   } = {}
@@ -1334,6 +1349,7 @@ function createClipDrivenTpsAnimator(
   animator: TpsCharacterAnimator;
   resolvedClips: ResolvedEmbeddedClips;
 } {
+  const skinId = options.skinId ?? DEFAULT_SECRET_SKIN_ID;
   const initialWeaponKind = options.initialWeaponKind ?? 'rifle';
   const showHolsteredWeapon = options.showHolsteredWeapon ?? initialWeaponKind !== 'none';
 
@@ -1343,6 +1359,9 @@ function createClipDrivenTpsAnimator(
   const resolvedClips = resolveEmbeddedCharacterClips(clips);
 
   const mixer = new THREE.AnimationMixer(model);
+  const standingAction = resolvedClips.standingPoseClip
+    ? mixer.clipAction(resolvedClips.standingPoseClip)
+    : null;
   const idleAction = resolvedClips.idleClip ? mixer.clipAction(resolvedClips.idleClip) : null;
   const walkAction = resolvedClips.walkClip ? mixer.clipAction(resolvedClips.walkClip) : null;
   const slideAction = resolvedClips.slideClip ? mixer.clipAction(resolvedClips.slideClip) : null;
@@ -1351,9 +1370,15 @@ function createClipDrivenTpsAnimator(
     ? mixer.clipAction(resolvedClips.weaponSwapClip)
     : null;
 
+  if (standingAction) {
+    standingAction.setLoop(THREE.LoopRepeat, Infinity);
+  }
   if (idleAction) {
     idleAction.setLoop(THREE.LoopRepeat, Infinity);
-    idleAction.play();
+  }
+  const initialIdle = initialWeaponKind === 'none' && standingAction ? standingAction : idleAction;
+  if (initialIdle) {
+    initialIdle.play();
   }
   if (walkAction) {
     walkAction.setLoop(THREE.LoopRepeat, Infinity);
@@ -1371,7 +1396,7 @@ function createClipDrivenTpsAnimator(
     swapAction.clampWhenFinished = false;
   }
 
-  let activeAction: THREE.AnimationAction | null = idleAction ?? walkAction ?? slideAction;
+  let activeAction: THREE.AnimationAction | null = initialIdle ?? walkAction ?? slideAction;
   let activeState: 'idle' | 'walk' | 'slide' | 'jump' | 'swap' =
     activeAction === walkAction ? 'walk' : 'idle';
   let wasSliding = false;
@@ -1379,9 +1404,14 @@ function createClipDrivenTpsAnimator(
   let swapRemainingSec = 0;
   let lastSwapNonce: number | undefined = undefined;
 
-  // Evaluate frame 0 of idle pose before calibrating chest holster & spine pitch axis
+  // Evaluate frame 0 of idle pose before calibrating chest holster, neck rest & spine pitch axis
   mixer.update(0.016);
   rootContainer.updateMatrixWorld(true);
+
+  const hinataNeckBone = skinId === 'hinata' ? model.getObjectByName('lower_2_055') ?? bones.head : null;
+  const hinataHeadBone = skinId === 'hinata' ? model.getObjectByName('neck1_0132') : null;
+  const hinataNeckRestQ = hinataNeckBone ? hinataNeckBone.quaternion.clone() : null;
+  const hinataHeadRestQ = hinataHeadBone ? hinataHeadBone.quaternion.clone() : null;
 
   // Capture upper-spine local X axis (pitch axis in model space) ONCE for tiny additive aim pitch
   const spinePitchBone = bones.chest ?? bones.spine;
@@ -1555,10 +1585,16 @@ function createClipDrivenTpsAnimator(
         crossFadeToAction(walkAction, fade, false);
         activeState = 'walk';
       }
+    } else if (!holdingGun && standingAction) {
+      standingAction.setEffectiveTimeScale(1.0);
+      if (activeState !== 'idle' || activeAction !== standingAction) {
+        crossFadeToAction(standingAction, 0.25, false);
+        activeState = 'idle';
+      }
     } else if (idleAction) {
       idleAction.setEffectiveTimeScale(1.0);
-      if (activeState !== 'idle') {
-        const fade = activeState === 'jump' || activeState === 'swap' ? 0.14 : 0.16;
+      if (activeState !== 'idle' || activeAction !== idleAction) {
+        const fade = activeState === 'jump' || activeState === 'swap' ? 0.14 : 0.25;
         crossFadeToAction(idleAction, fade, false);
         activeState = 'idle';
       }
@@ -1570,6 +1606,36 @@ function createClipDrivenTpsAnimator(
 
     // 2. Step AnimationMixer -> updates ALL skeletal bone tracks AND Morph Target secondary motion!
     mixer.update(safeDt);
+
+    // 2b. Mandatory Hinata runtime edge-case fixes:
+    // - Tactical_Slide: smooth eased +0.016m Y lift so no vertex clips below y = 0
+    // - Jump: clamp neck/head rotation to <= 20 deg anatomical limit
+    if (skinId === 'hinata') {
+      if (isSlidingNow) {
+        const sp = Math.max(0, Math.min(1, input.slideProgress01 ?? 0.5));
+        const rampIn = Math.min(1, sp / 0.15);
+        const rampOut = Math.min(1, (1 - sp) / 0.18);
+        const ease = Math.max(0, Math.min(1, rampIn * rampOut));
+        model.position.y = baseModelPosY + 0.016 * ease;
+      }
+      if (isAirborneNow) {
+        const maxNeckRad = (20 * Math.PI) / 180;
+        if (hinataNeckBone && hinataNeckRestQ) {
+          const ang = hinataNeckBone.quaternion.angleTo(hinataNeckRestQ);
+          if (ang > maxNeckRad * 0.65 && ang > 1e-5) {
+            _qTmpB.copy(hinataNeckRestQ).slerp(hinataNeckBone.quaternion, (maxNeckRad * 0.65) / ang);
+            hinataNeckBone.quaternion.copy(_qTmpB);
+          }
+        }
+        if (hinataHeadBone && hinataHeadRestQ) {
+          const ang = hinataHeadBone.quaternion.angleTo(hinataHeadRestQ);
+          if (ang > maxNeckRad * 0.55 && ang > 1e-5) {
+            _qTmpB.copy(hinataHeadRestQ).slerp(hinataHeadBone.quaternion, (maxNeckRad * 0.55) / ang);
+            hinataHeadBone.quaternion.copy(_qTmpB);
+          }
+        }
+      }
+    }
 
     // 3. Lightweight subtle additive upper-spine pitch tracking ONLY when aiming up/down
     if (
@@ -1946,7 +2012,7 @@ export async function instantiateSecretCharacter(
       if (!mesh.isMesh) return;
       mesh.castShadow = false;
       mesh.receiveShadow = false;
-      mesh.frustumCulled = true;
+      mesh.frustumCulled = !(mesh as THREE.SkinnedMesh).isSkinnedMesh;
       if (PLACEHOLDER_GUN_HIDE_RE.test(mesh.name || '')) {
         mesh.visible = false;
       }
@@ -1985,8 +2051,9 @@ export async function instantiateSecretCharacter(
     let animator: TpsCharacterAnimator;
 
     if (hasAnimations) {
-      // Real embedded clips (`Walk`, `Gun_Hold_Idle`, `Tactical_Slide`, `Jump`, `Weapon_Swap`) + baked morphs!
+      // Real embedded clips (`Standing_Pose`, `Walk`, `Gun_Hold_Idle`, `Tactical_Slide`, `Jump`, `Weapon_Swap`, `Gun_Draw`, `Grenade_Draw`) + baked morphs!
       const clipDriver = createClipDrivenTpsAnimator(root, clonedModel, clips, {
+        skinId,
         initialWeaponKind,
         showHolsteredWeapon,
       });

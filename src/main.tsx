@@ -1,7 +1,22 @@
+import React, { Suspense, lazy } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import { AppErrorBoundary, clearServiceWorkersAndCaches } from './components/AppErrorBoundary';
 import './index.css';
+
+const V7SkinViewerStudio = lazy(() =>
+  import('./components/V7SkinViewerStudio').then((m) => ({ default: m.V7SkinViewerStudio }))
+);
+
+function isV7ViewerRoute(): boolean {
+  if (typeof window === 'undefined') return false;
+  const params = new URLSearchParams(window.location.search);
+  return (
+    params.get('viewer') === 'v7' ||
+    window.location.hash === '#viewer' ||
+    window.location.hash === '#viewer-v7'
+  );
+}
 
 const CHUNK_RECOVER_KEY = 'vanguard_chunk_recover_ts_v1';
 const DEV_SW_PURGED_KEY = 'vanguard_dev_sw_purged_v1';
@@ -63,9 +78,39 @@ if (typeof window !== 'undefined') {
 
 const rootEl = document.getElementById('root');
 if (rootEl) {
+  const viewerMode = isV7ViewerRoute();
   createRoot(rootEl).render(
     <AppErrorBoundary>
-      <App />
+      {viewerMode ? (
+        <Suspense
+          fallback={
+            <div
+              style={{
+                position: 'fixed',
+                inset: 0,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                background: '#0f141e',
+                color: '#e2e8f0',
+                fontFamily: 'system-ui, sans-serif',
+                fontSize: 14,
+              }}
+            >
+              Loading V7 3D Character Skin Viewer &amp; QA Studio...
+            </div>
+          }
+        >
+          <V7SkinViewerStudio
+            onClose={() => {
+              const cleanUrl = `${window.location.pathname}`;
+              window.location.href = cleanUrl;
+            }}
+          />
+        </Suspense>
+      ) : (
+        <App />
+      )}
     </AppErrorBoundary>
   );
 }

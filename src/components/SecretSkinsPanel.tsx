@@ -1,4 +1,5 @@
 import React, { Suspense, lazy, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   DEFAULT_SECRET_SKIN_ID,
   SECRET_SKIN_REGISTRY,
@@ -9,6 +10,10 @@ import {
 
 const SecretCharacterPreview3D = lazy(() =>
   import('./SecretCharacterPreview3D').then((m) => ({ default: m.SecretCharacterPreview3D }))
+);
+
+const V7SkinViewerStudio = lazy(() =>
+  import('./V7SkinViewerStudio').then((m) => ({ default: m.V7SkinViewerStudio }))
 );
 
 interface SecretSkinsPanelProps {
@@ -40,6 +45,7 @@ export const SecretSkinsPanel: React.FC<SecretSkinsPanelProps> = ({
   const [lastPreviewedSecretId, setLastPreviewedSecretId] = useState<SecretSkinId>(
     activeSkinId !== 'default' ? activeSkinId : DEFAULT_SECRET_SKIN_ID
   );
+  const [showStudio, setShowStudio] = useState(false);
 
   const previewSkinId: SecretSkinId =
     activeSkinId !== 'default' ? activeSkinId : lastPreviewedSecretId;
@@ -274,6 +280,44 @@ export const SecretSkinsPanel: React.FC<SecretSkinsPanelProps> = ({
           </div>
         )}
       </div>
+
+      {/* Dedicated Fullscreen 3D Character Skin Viewer & 8-Clip Animation QA Studio */}
+      <button
+        type="button"
+        data-testid={`${testIdPrefix}-open-studio`}
+        onClick={() => setShowStudio(true)}
+        style={{
+          width: '100%',
+          padding: '8px 10px',
+          borderRadius: '9px',
+          border: '1px solid rgba(56, 189, 248, 0.45)',
+          background: 'linear-gradient(135deg, rgba(14, 116, 144, 0.35), rgba(15, 23, 42, 0.82))',
+          color: '#e0f2fe',
+          fontSize: '11.5px',
+          fontWeight: 700,
+          cursor: 'pointer',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+        }}
+      >
+        <span>استودیو 3D و تست ۸ انیمیشن (QA Viewer)</span>
+        <span dir="ltr" style={{ fontSize: '10px', color: '#38bdf8' }}>
+          v7 ↗
+        </span>
+      </button>
+
+      {showStudio &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <Suspense fallback={null}>
+            <V7SkinViewerStudio
+              initialCharacter={previewSkinId}
+              onClose={() => setShowStudio(false)}
+            />
+          </Suspense>,
+          document.body
+        )}
     </div>
   );
 };
