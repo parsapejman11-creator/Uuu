@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
+import { DEFAULT_SECRET_SKIN_ID, type SecretSkinId } from '../game/cosmetics';
 import { attachSharedPreview } from '../game/sharedPreviewRenderer';
 import {
   loadSecretCharacterModel,
@@ -7,16 +8,18 @@ import {
 } from '../game/secretCharacter3d';
 
 interface SecretCharacterPreview3DProps {
+  skinId?: SecretSkinId;
   compact?: boolean;
   reducedMotion?: boolean;
 }
 
 /**
- * Lazy-loaded 3D showcase for the unlocked secret character.
+ * Lazy-loaded 3D showcase for any unlocked secret character skin.
  * Uses the shared single low-res WebGLRenderer (zero extra WebGL contexts on mobile)
- * and fetches `models/secret_char_1111.glb` strictly on mount.
+ * and fetches ONLY the selected `models/secret_<skinId>.glb` on demand.
  */
 export const SecretCharacterPreview3D: React.FC<SecretCharacterPreview3DProps> = ({
+  skinId = DEFAULT_SECRET_SKIN_ID,
   compact = false,
   reducedMotion = false,
 }) => {
@@ -24,6 +27,7 @@ export const SecretCharacterPreview3D: React.FC<SecretCharacterPreview3DProps> =
   const [loadState, setLoadState] = useState<'loading' | 'ready' | 'error'>('loading');
 
   useEffect(() => {
+    setLoadState('loading');
     const container = mountRef.current;
     if (!container) return;
 
@@ -148,6 +152,7 @@ export const SecretCharacterPreview3D: React.FC<SecretCharacterPreview3DProps> =
     container.addEventListener('pointercancel', onPointerUp);
 
     void loadSecretCharacterModel({
+      skinId,
       targetHeight: 1.75,
       initialWeaponKind: 'none',
       showHolsteredWeapon: false,
@@ -186,12 +191,13 @@ export const SecretCharacterPreview3D: React.FC<SecretCharacterPreview3DProps> =
       ringGeo.dispose();
       ringMat.dispose();
     };
-  }, [reducedMotion]);
+  }, [skinId, reducedMotion]);
 
   return (
     <div
       className="secret-char-preview-shell"
       data-testid="secret-character-preview-3d"
+      data-skin-id={skinId}
       data-load-state={loadState}
       style={{
         position: 'relative',

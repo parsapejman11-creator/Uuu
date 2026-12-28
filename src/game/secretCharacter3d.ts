@@ -1,5 +1,11 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import {
+  DEFAULT_SECRET_SKIN_ID,
+  SECRET_SKIN_BY_ID,
+  isValidSecretSkinId,
+  type SecretSkinId,
+} from './cosmetics';
 import { STANDARD_CHARACTER_HEIGHT } from './tpsCamera';
 import {
   createTpsCharacterAnimator,
@@ -14,12 +20,14 @@ import {
 
 /**
  * High-performance Three.js GLB loader, morph-preserving SkinnedMesh draw-call merger,
- * cached template instancer (`SkeletonUtils.clone`), PBR material normalizer, embedded
- * `THREE.AnimationMixer` clip controller (`Walk`, `Gun_Hold_Idle`, `Tactical_Slide` + baked
- * morph target secondary motion), and procedural 2-bone IK fallback for `public/models/secret_char_1111.glb`.
+ * per-skin lazy-loaded template cache (`SkeletonUtils.clone`), PBR material normalizer,
+ * full 5-clip `THREE.AnimationMixer` controller (`Walk`, `Gun_Hold_Idle`, `Tactical_Slide`,
+ * `Jump`, `Weapon_Swap` + baked Morph Target secondary motion), and procedural/static fallback
+ * for all 5 secret character models (`public/models/secret_*.glb`).
  */
 
-export const SECRET_CHARACTER_MODEL_REL_PATH = 'models/secret_char_1111.glb';
+export const SECRET_CHARACTER_MODEL_REL_PATH =
+  SECRET_SKIN_BY_ID.get(DEFAULT_SECRET_SKIN_ID)?.modelRelPath ?? 'models/secret_hinata.glb';
 export const SECRET_CHARACTER_DEFAULT_HEIGHT = STANDARD_CHARACTER_HEIGHT;
 
 export type SecretCharWeaponKind = 'none' | 'rifle' | 'sniper' | 'pistol' | 'melee';
@@ -60,16 +68,30 @@ const THIN_CUTOUT_NAME_RE = /lash|brow|strap|lace|ribbon|fringe|petal|veil|bang/
 const MICRO_SUBMESH_DROP_RE = /tongue|teethu|teethl|tnails/i;
 const PLACEHOLDER_GUN_HIDE_RE = /placeholder|dummy_?gun|temp_?gun|gun_?prop|rifle_?placeholder|weapon_?placeholder/i;
 
-export function getSecretCharacterModelUrl(baseUrl?: string): string {
+export function getSecretCharacterModelUrl(
+  skinIdOrBaseUrl?: SecretSkinId | string,
+  baseUrl?: string
+): string {
+  let skinId: SecretSkinId = DEFAULT_SECRET_SKIN_ID;
+  let explicitBase: string | undefined = baseUrl;
+  if (isValidSecretSkinId(skinIdOrBaseUrl)) {
+    skinId = skinIdOrBaseUrl;
+  } else if (typeof skinIdOrBaseUrl === 'string' && explicitBase === undefined) {
+    explicitBase = skinIdOrBaseUrl;
+  }
+
+  const relPath =
+    SECRET_SKIN_BY_ID.get(skinId)?.modelRelPath ?? SECRET_CHARACTER_MODEL_REL_PATH;
+
   const rawBase =
-    typeof baseUrl === 'string'
-      ? baseUrl
+    typeof explicitBase === 'string'
+      ? explicitBase
       : typeof import.meta !== 'undefined' &&
           (import.meta as unknown as { env?: { BASE_URL?: string } }).env?.BASE_URL
         ? (import.meta as unknown as { env?: { BASE_URL?: string } }).env!.BASE_URL!
         : './';
   const normalizedBase = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
-  return `${normalizedBase}${SECRET_CHARACTER_MODEL_REL_PATH}`;
+  return `${normalizedBase}${relPath}`;
 }
 
 export interface CharacterNormalizationMetrics {
@@ -617,7 +639,11 @@ export function detectCharacterRigBones(root: THREE.Object3D): DetectedCharacter
       result.hips = b;
       continue;
     }
-    if (!result.chest && /(chest|upperchest|spine2|upper_0|upperbody)/i.test(n) && !/arm|leg|thigh/i.test(n)) {
+    if (
+      !result.chest &&
+      /(chest|upperchest|spine2|upper_0|upperbody)/i.test(n) &&
+      !/arm|leg|thigh|bone\s*chest|breast/i.test(n)
+    ) {
       result.chest = b;
       continue;
     }
@@ -1234,6 +1260,8 @@ export interface ResolvedEmbeddedClips {
   idleClip: THREE.AnimationClip | null;
   walkClip: THREE.AnimationClip | null;
   slideClip: THREE.AnimationClip | null;
+  jumpClip: THREE.AnimationClip | null;
+  weaponSwapClip: THREE.AnimationClip | null;
   clipNames: string[];
 }
 
@@ -1242,6 +1270,8 @@ export interface ResolvedEmbeddedClips {
  * - `Gun_Hold_Idle` (idle/aiming/standing)
  * - `Walk` (locomotion / sprint)
  * - `Tactical_Slide` (one-shot tactical slide)
+ * - `Jump` (one-shot jump takeoff/airborne)
+ * - `Weapon_Swap` (one-shot weapon slot switch)
  */
 export function resolveEmbeddedCharacterClips(
   clips: THREE.AnimationClip[]
@@ -1266,19 +1296,29 @@ export function resolveEmbeddedCharacterClips(
     safeClips.find((c) => /slide/i.test(c.name || '')) ??
     null;
 
-  return { idleClip, walkClip, slideClip, clipNames };
+  const jumpClip =
+    safeClips.find((c) => /^jump$/i.test(c.name || '')) ??
+    safeClips.find((c) => /jump|leap|hop|air/i.test(c.name || '')) ??
+    null;
+
+  const weaponSwapClip =
+    safeClips.find((c) => /^weapon_?swap$/i.test(c.name || '')) ??
+    safeClips.find((c) => /swap|switch|equip|draw/i.test(c.name || '')) ??
+    null;
+
+  return { idleClip, walkClip, slideClip, jumpClip, weaponSwapClip, clipNames };
 }
 
 /**
- * Clip-driven `THREE.AnimationMixer` controller for animated GLBs (`Walk`, `Gun_Hold_Idle`,
- * `Tactical_Slide`) with baked Morph Target secondary motion (`UpperSoft_L/R`, `LowerSoft_L/R`).
+ * Shared 5-clip `THREE.AnimationMixer` controller for animated secret skins (`Walk`,
+ * `Gun_Hold_Idle`, `Tactical_Slide`, `Jump`, `Weapon_Swap`) with baked Morph Target
+ * secondary motion (`UpperSoft_L/R`, `LowerSoft_L/R`, etc.).
  *
  * Guarantees:
  * - NEVER overwrites legs/arms/torso with procedural T-pose or stride math.
- * - Smooth `0.16s` `crossFadeTo` transitions between Idle, Walk (speed-scaled `timeScale`),
- *   and one-shot Tactical Slide (synced to slide duration, never looping mid-recovery).
- * - Optional tiny additive upper-spine pitch tilt when aiming up/down (applied AFTER mixer).
- * - Positions the active 3D weapon cleanly at the Right Hand (`wrist_018`) pointing along aim.
+ * - Smooth `crossFadeTo` transitions across all 5 clips with safe fallbacks when a clip is absent.
+ * - `Weapon_Swap` NEVER blocks shooting and cleanly cancels/resets if spammed, fired, or interrupted.
+ * - Positions the active 3D weapon cleanly at the detected Right Hand bone pointing along aim.
  * - Zero per-frame heap allocations.
  */
 function createClipDrivenTpsAnimator(
@@ -1306,6 +1346,10 @@ function createClipDrivenTpsAnimator(
   const idleAction = resolvedClips.idleClip ? mixer.clipAction(resolvedClips.idleClip) : null;
   const walkAction = resolvedClips.walkClip ? mixer.clipAction(resolvedClips.walkClip) : null;
   const slideAction = resolvedClips.slideClip ? mixer.clipAction(resolvedClips.slideClip) : null;
+  const jumpAction = resolvedClips.jumpClip ? mixer.clipAction(resolvedClips.jumpClip) : null;
+  const swapAction = resolvedClips.weaponSwapClip
+    ? mixer.clipAction(resolvedClips.weaponSwapClip)
+    : null;
 
   if (idleAction) {
     idleAction.setLoop(THREE.LoopRepeat, Infinity);
@@ -1318,10 +1362,22 @@ function createClipDrivenTpsAnimator(
     slideAction.setLoop(THREE.LoopOnce, 1);
     slideAction.clampWhenFinished = true;
   }
+  if (jumpAction) {
+    jumpAction.setLoop(THREE.LoopOnce, 1);
+    jumpAction.clampWhenFinished = true;
+  }
+  if (swapAction) {
+    swapAction.setLoop(THREE.LoopOnce, 1);
+    swapAction.clampWhenFinished = false;
+  }
 
   let activeAction: THREE.AnimationAction | null = idleAction ?? walkAction ?? slideAction;
-  let activeState: 'idle' | 'walk' | 'slide' = activeAction === walkAction ? 'walk' : 'idle';
+  let activeState: 'idle' | 'walk' | 'slide' | 'jump' | 'swap' =
+    activeAction === walkAction ? 'walk' : 'idle';
   let wasSliding = false;
+  let wasAirborne = false;
+  let swapRemainingSec = 0;
+  let lastSwapNonce: number | undefined = undefined;
 
   // Evaluate frame 0 of idle pose before calibrating chest holster & spine pitch axis
   mixer.update(0.016);
@@ -1342,7 +1398,7 @@ function createClipDrivenTpsAnimator(
   }
 
   // Active 3D weapon rig (Slot 1 Rifle, Slot 2 Sniper, Slot 3 Pistol, Melee) mounted in rootContainer
-  // and positioned precisely onto Right Hand (`wrist_018`) every frame pointing straight along aim!
+  // and positioned precisely onto detected Right Hand bone every frame pointing straight along aim!
   const weaponRig = createTpsWeaponRig(initialWeaponKind);
   rootContainer.add(weaponRig.root);
 
@@ -1400,9 +1456,28 @@ function createClipDrivenTpsAnimator(
     activeAction = next;
   };
 
+  const triggerWeaponSwapClip = () => {
+    if (!swapAction) return;
+    const clipDur = Math.max(0.35, resolvedClips.weaponSwapClip?.duration || 1.17);
+    const desiredDur = Math.min(clipDur, 0.65);
+    const scale = clipDur / desiredDur;
+    swapAction.setEffectiveTimeScale(scale);
+    swapRemainingSec = desiredDur;
+    crossFadeToAction(swapAction, 0.1, true);
+    activeState = 'swap';
+  };
+
   const update = (dt: number, input: TpsAnimationInput) => {
     const safeDt = Math.min(0.05, Math.max(0, dt));
-    if (input.weaponKind !== currentWeaponKind) {
+    const weaponKindChanged = input.weaponKind !== currentWeaponKind;
+    const swapNonceChanged =
+      typeof input.weaponSwapNonce === 'number' &&
+      lastSwapNonce !== undefined &&
+      input.weaponSwapNonce !== lastSwapNonce;
+    if (typeof input.weaponSwapNonce === 'number') {
+      lastSwapNonce = input.weaponSwapNonce;
+    }
+    if (weaponKindChanged) {
       syncWeaponKind(input.weaponKind);
     }
     weaponRig.updateFlash(safeDt);
@@ -1413,6 +1488,7 @@ function createClipDrivenTpsAnimator(
       model.position.y = baseModelPosY - ease * 0.72;
       model.rotation.x = -ease * (Math.PI * 0.46);
       weaponRig.root.visible = false;
+      swapRemainingSec = 0;
       return;
     }
 
@@ -1422,18 +1498,52 @@ function createClipDrivenTpsAnimator(
     const horizSpeed = Math.hypot(input.velX, input.velZ);
     const holdingGun = currentWeaponKind !== 'none';
     const isSlidingNow = Boolean(input.isSliding);
+    const isAirborneNow = !input.onGround;
+    const safeRecoil = Math.max(0, Math.min(1, input.recoil01));
 
-    // 1. State machine driving real embedded AnimationClips with smooth 0.16s cross-fades
+    // Weapon_Swap countdown & graceful cancellation if firing/sliding/jumping (never blocks combat or gets stuck!)
+    if (swapRemainingSec > 0) {
+      swapRemainingSec = Math.max(0, swapRemainingSec - safeDt);
+      if (isSlidingNow || isAirborneNow || safeRecoil > 0.15) {
+        swapRemainingSec = 0;
+      }
+    }
+
+    if (
+      (weaponKindChanged || swapNonceChanged) &&
+      holdingGun &&
+      !isSlidingNow &&
+      !isAirborneNow &&
+      safeRecoil <= 0.15 &&
+      swapAction
+    ) {
+      triggerWeaponSwapClip();
+    }
+
+    // 1. Priority 5-clip state machine with smooth cross-fades:
+    //    Tactical_Slide > Jump > Weapon_Swap > Walk > Gun_Hold_Idle
     if (isSlidingNow && slideAction) {
+      swapRemainingSec = 0;
       if (!wasSliding || activeState !== 'slide') {
-        // Play Tactical_Slide once per slide, scaled cleanly to match ~0.78s game slide duration
         const clipDur = Math.max(0.5, resolvedClips.slideClip?.duration || 3.0);
         slideAction.setEffectiveTimeScale(clipDur / 0.78);
         crossFadeToAction(slideAction, 0.12, true);
         activeState = 'slide';
       }
+    } else if (isAirborneNow && jumpAction) {
+      swapRemainingSec = 0;
+      if (!wasAirborne || activeState !== 'jump') {
+        const clipDur = Math.max(0.45, resolvedClips.jumpClip?.duration || 1.28);
+        jumpAction.setEffectiveTimeScale(Math.max(1.0, clipDur / 0.85));
+        crossFadeToAction(jumpAction, 0.1, true);
+        activeState = 'jump';
+      }
+    } else if (swapRemainingSec > 0 && swapAction) {
+      if (activeState !== 'swap') {
+        crossFadeToAction(swapAction, 0.1, false);
+        activeState = 'swap';
+      }
     } else if (horizSpeed >= 0.4 && walkAction && !input.isADS) {
-      // Scale Walk playback rate smoothly to match ground speed (walk -> sprint)
       const desiredTimeScale = THREE.MathUtils.clamp(
         0.72 + (horizSpeed / 5.0) * 1.1 + (input.isSprinting ? 0.25 : 0),
         0.65,
@@ -1441,19 +1551,24 @@ function createClipDrivenTpsAnimator(
       );
       walkAction.setEffectiveTimeScale(desiredTimeScale);
       if (activeState !== 'walk') {
-        crossFadeToAction(walkAction, 0.16, false);
+        const fade = activeState === 'jump' || activeState === 'swap' ? 0.14 : 0.16;
+        crossFadeToAction(walkAction, fade, false);
         activeState = 'walk';
       }
     } else if (idleAction) {
       idleAction.setEffectiveTimeScale(1.0);
       if (activeState !== 'idle') {
-        crossFadeToAction(idleAction, 0.16, false);
+        const fade = activeState === 'jump' || activeState === 'swap' ? 0.14 : 0.16;
+        crossFadeToAction(idleAction, fade, false);
         activeState = 'idle';
       }
     }
-    wasSliding = isSlidingNow;
 
-    // 2. Step AnimationMixer -> updates ALL 188 bone tracks AND Object_35 morphTargetInfluences!
+    wasSliding = isSlidingNow;
+    wasAirborne = isAirborneNow;
+    model.userData.activeClipState = activeState;
+
+    // 2. Step AnimationMixer -> updates ALL skeletal bone tracks AND Morph Target secondary motion!
     mixer.update(safeDt);
 
     // 3. Lightweight subtle additive upper-spine pitch tracking ONLY when aiming up/down
@@ -1469,7 +1584,7 @@ function createClipDrivenTpsAnimator(
       spinePitchBone.quaternion.premultiply(_qTmpB);
     }
 
-    // 4. Sync world matrices and mount active 3D weapon cleanly to Right Hand (`wrist_018`)
+    // 4. Sync world matrices and mount active 3D weapon cleanly to Right Hand bone
     rootContainer.updateMatrixWorld(true);
     if (!holdingGun) {
       weaponRig.root.visible = false;
@@ -1478,11 +1593,8 @@ function createClipDrivenTpsAnimator(
     weaponRig.root.visible = true;
 
     rightHandMount.getWorldPosition(_vHandW);
-    // Position weapon grip right inside her right hand (converted to rootContainer local space)
     weaponRig.root.position.copy(_vHandW);
     rootContainer.worldToLocal(weaponRig.root.position);
-    // Tiny recoil kickback along -Z in local weapon pocket
-    const safeRecoil = Math.max(0, Math.min(1, input.recoil01));
     weaponRig.root.position.z -= safeRecoil * 0.055;
     weaponRig.root.updateMatrixWorld(true);
 
@@ -1501,7 +1613,6 @@ function createClipDrivenTpsAnimator(
           .normalize()
           .applyQuaternion(_qRootW);
       }
-      // During hip-fire Walk (not ADS / not firing), allow natural relaxed carry angle toward left hand/forward
       if (activeState === 'walk' && !input.isADS && safeRecoil < 0.02 && !isSlidingNow) {
         _vAimDir.y -= 0.14;
         _vAimDir.normalize();
@@ -1527,12 +1638,16 @@ function createClipDrivenTpsAnimator(
     _qAimW.setFromRotationMatrix(_mLookW);
     weaponRig.root.quaternion.copy(_qRootInv).multiply(_qAimW);
 
-    const recoilPitch = -safeRecoil * (currentWeaponKind === 'sniper' ? 0.22 : currentWeaponKind === 'pistol' ? 0.2 : 0.13);
+    const recoilPitch =
+      -safeRecoil * (currentWeaponKind === 'sniper' ? 0.22 : currentWeaponKind === 'pistol' ? 0.2 : 0.13);
     const slideCant = isSlidingNow ? 0.28 : 0;
     const reloadCant = input.isReloading
       ? Math.sin(Math.min(1, Math.max(0, input.reloadProgress01)) * Math.PI) * -0.38
       : 0;
-    const drawPitch = Math.max(0, Math.min(1, input.switchDraw01)) * 0.55;
+    // If model has native Weapon_Swap clip, avoid doubling up with heavy artificial pitch dip
+    const drawPitch = swapAction
+      ? Math.max(0, Math.min(1, input.switchDraw01)) * 0.16
+      : Math.max(0, Math.min(1, input.switchDraw01)) * 0.55;
     _eulerW.set(recoilPitch + drawPitch, 0, slideCant + reloadCant, 'YXZ');
     _qTmpA.setFromEuler(_eulerW);
     weaponRig.root.quaternion.multiply(_qTmpA);
@@ -1551,7 +1666,10 @@ function createClipDrivenTpsAnimator(
     update,
     resetToRelaxedPose: () => {
       wasSliding = false;
+      wasAirborne = false;
+      swapRemainingSec = 0;
       activeState = 'idle';
+      model.userData.activeClipState = 'idle';
       if (idleAction) {
         idleAction.setEffectiveTimeScale(1.0);
         crossFadeToAction(idleAction, 0.12, true);
@@ -1570,10 +1688,12 @@ function createClipDrivenTpsAnimator(
 }
 
 export interface SecretCharacterTemplate {
+  skinId: SecretSkinId;
   scene: THREE.Object3D;
   animations: THREE.AnimationClip[];
   baseMetrics: CharacterNormalizationMetrics;
   rigSummary: {
+    skinId: SecretSkinId;
     animationCount: number;
     clipNames: string[];
     morphTargetNames: string[];
@@ -1592,6 +1712,7 @@ export interface SecretCharacterTemplate {
 }
 
 export interface LoadedSecretCharacter {
+  skinId: SecretSkinId;
   root: THREE.Group;
   model: THREE.Object3D;
   mixer: THREE.AnimationMixer | null;
@@ -1616,6 +1737,7 @@ export interface LoadedSecretCharacter {
 }
 
 export interface LoadSecretCharacterOptions {
+  skinId?: SecretSkinId;
   targetHeight?: number;
   maxAnisotropy?: number;
   initialWeaponKind?: SecretCharWeaponKind;
@@ -1623,22 +1745,31 @@ export interface LoadSecretCharacterOptions {
   signal?: AbortSignal;
 }
 
-let cachedTemplate: SecretCharacterTemplate | null = null;
-let cachedTemplatePromise: Promise<SecretCharacterTemplate | null> | null = null;
+const cachedTemplates = new Map<SecretSkinId, SecretCharacterTemplate>();
+const cachedTemplatePromises = new Map<SecretSkinId, Promise<SecretCharacterTemplate | null>>();
+const loggedRigSummaries = new Set<SecretSkinId>();
 let skeletonCloneFn: ((source: THREE.Object3D) => THREE.Object3D) | null = null;
-let loggedRigSummaryOnce = false;
 
 /**
- * Loads `public/models/secret_char_1111.glb` ONCE into a shared, morph-preserving merged,
- * material-normalized template.
+ * Lazy-loads a single secret character GLB on demand into a per-skin shared, morph-preserving,
+ * material-normalized template cache. NEVER fetches unselected skins!
  */
 export async function loadSecretCharacterTemplate(
-  maxAnisotropy = 1
+  skinIdOrAniso: SecretSkinId | number = DEFAULT_SECRET_SKIN_ID,
+  maxAnisotropyArg = 1
 ): Promise<SecretCharacterTemplate | null> {
-  if (cachedTemplate) return cachedTemplate;
-  if (cachedTemplatePromise) return cachedTemplatePromise;
+  const skinId: SecretSkinId = isValidSecretSkinId(skinIdOrAniso)
+    ? skinIdOrAniso
+    : DEFAULT_SECRET_SKIN_ID;
+  const maxAnisotropy =
+    typeof skinIdOrAniso === 'number' ? skinIdOrAniso : maxAnisotropyArg;
 
-  cachedTemplatePromise = (async () => {
+  const existing = cachedTemplates.get(skinId);
+  if (existing) return existing;
+  const pending = cachedTemplatePromises.get(skinId);
+  if (pending) return pending;
+
+  const loadPromise = (async () => {
     try {
       const [{ GLTFLoader }, skeletonUtilsMod] = await Promise.all([
         import('three/examples/jsm/loaders/GLTFLoader.js'),
@@ -1647,10 +1778,15 @@ export async function loadSecretCharacterTemplate(
       skeletonCloneFn = skeletonUtilsMod.clone;
 
       const loader = new GLTFLoader();
-      const url = getSecretCharacterModelUrl();
+      const url = getSecretCharacterModelUrl(skinId);
       const gltf = await loader.loadAsync(url);
 
       const templateScene = gltf.scene;
+      const skinConfig = SECRET_SKIN_BY_ID.get(skinId);
+      if (skinConfig && Math.abs(skinConfig.facingYawOffset) > 1e-4) {
+        templateScene.rotation.y += skinConfig.facingYawOffset;
+      }
+
       normalizeSecretCharacterMaterials(templateScene, maxAnisotropy);
       const optStats = optimizeSkinnedCharacterTemplate(templateScene);
       const clips = Array.isArray(gltf.animations) ? gltf.animations : [];
@@ -1710,6 +1846,7 @@ export async function loadSecretCharacterTemplate(
       };
 
       const rigSummary = {
+        skinId,
         animationCount: clips.length,
         clipNames,
         morphTargetNames: optStats.morphTargetNames,
@@ -1726,10 +1863,10 @@ export async function loadSecretCharacterTemplate(
         boneMap,
       };
 
-      if (!loggedRigSummaryOnce) {
-        loggedRigSummaryOnce = true;
+      if (!loggedRigSummaries.has(skinId)) {
+        loggedRigSummaries.add(skinId);
         console.info(
-          '[Bodycam] Secret character loaded:',
+          `[Bodycam] Secret skin "${skinId}" loaded:`,
           `height=${baseMetrics.height.toFixed(3)}m`,
           `width=${baseMetrics.width.toFixed(3)}m`,
           `minY=${baseMetrics.minYAfter.toFixed(4)}m`,
@@ -1739,30 +1876,33 @@ export async function loadSecretCharacterTemplate(
           `tris=${rigSummary.trisBeforeMerge}->${rigSummary.trisAfterMerge}`,
           `textures=${rigSummary.textureCount}(max ${rigSummary.maxTextureSize}px)`,
           `bones=${rigSummary.boneCount}`,
-          `mappedLimbs=${rigSummary.mappedLimbs}/8`,
+          `rightHand=${rigSummary.rightHandBone}`,
           `boneMap=${JSON.stringify(boneMap)}`
         );
       }
 
-      cachedTemplate = {
+      const template: SecretCharacterTemplate = {
+        skinId,
         scene: templateScene,
         animations: clips,
         baseMetrics,
         rigSummary,
       };
-      return cachedTemplate;
+      cachedTemplates.set(skinId, template);
+      return template;
     } catch (err) {
-      console.warn('[Bodycam] Secret character model failed to load; falling back safely:', err);
-      cachedTemplatePromise = null;
+      console.warn(`[Bodycam] Secret skin "${skinId}" failed to load; falling back safely:`, err);
+      cachedTemplatePromises.delete(skinId);
       return null;
     }
   })();
 
-  return cachedTemplatePromise;
+  cachedTemplatePromises.set(skinId, loadPromise);
+  return loadPromise;
 }
 
 /**
- * Instantiates a lightweight clone of the cached template via `SkeletonUtils.clone`,
+ * Instantiates a lightweight clone of a cached secret skin template via `SkeletonUtils.clone`,
  * sharing GPU geometries, materials, and textures while keeping per-instance `morphTargetInfluences`
  * and `THREE.AnimationMixer` completely independent across player & offline enemy instances.
  */
@@ -1770,15 +1910,17 @@ export async function instantiateSecretCharacter(
   options: LoadSecretCharacterOptions = {}
 ): Promise<LoadedSecretCharacter | null> {
   const {
+    skinId: rawSkinId = DEFAULT_SECRET_SKIN_ID,
     targetHeight = SECRET_CHARACTER_DEFAULT_HEIGHT,
     maxAnisotropy = 1,
     initialWeaponKind = 'none',
     showHolsteredWeapon = initialWeaponKind !== 'none',
     signal,
   } = options;
+  const skinId: SecretSkinId = isValidSecretSkinId(rawSkinId) ? rawSkinId : DEFAULT_SECRET_SKIN_ID;
   if (signal?.aborted) return null;
 
-  const template = await loadSecretCharacterTemplate(maxAnisotropy);
+  const template = await loadSecretCharacterTemplate(skinId, maxAnisotropy);
   if (!template || signal?.aborted) return null;
 
   try {
@@ -1831,7 +1973,7 @@ export async function instantiateSecretCharacter(
         : 1;
 
     const root = new THREE.Group();
-    root.name = 'secret_char_1111_root';
+    root.name = `secret_skin_${skinId}_root`;
     root.add(clonedModel);
     if (Math.abs(heightRatio - 1) > 0.001) {
       root.scale.setScalar(heightRatio);
@@ -1843,8 +1985,7 @@ export async function instantiateSecretCharacter(
     let animator: TpsCharacterAnimator;
 
     if (hasAnimations) {
-      // Real embedded clips (`Walk`, `Gun_Hold_Idle`, `Tactical_Slide`) + baked morph targets!
-      // NEVER run procedural T-pose/stride overrides on top of real clips.
+      // Real embedded clips (`Walk`, `Gun_Hold_Idle`, `Tactical_Slide`, `Jump`, `Weapon_Swap`) + baked morphs!
       const clipDriver = createClipDrivenTpsAnimator(root, clonedModel, clips, {
         initialWeaponKind,
         showHolsteredWeapon,
@@ -1852,7 +1993,7 @@ export async function instantiateSecretCharacter(
       mixer = clipDriver.mixer;
       animator = clipDriver.animator;
     } else {
-      // Static bind-pose fallback: vector-space 2-bone IK TPS animator
+      // Static / unrigged GLB fallback (e.g. secret_nami.glb) with full 3P weapon aiming & slide/walk motion
       animator = createTpsCharacterAnimator(root, clonedModel, {
         initialWeaponKind,
         showHolsteredWeapon,
@@ -1930,11 +2071,13 @@ export async function instantiateSecretCharacter(
       isDead: false,
       deathElapsedSec: 0,
       weaponKind: initialWeaponKind,
+      weaponSwapNonce: 0,
     };
 
     let disposed = false;
 
     return {
+      skinId,
       root,
       model: clonedModel,
       mixer,
@@ -2021,7 +2164,7 @@ export async function instantiateSecretCharacter(
         }
 
         // Clip-driven animator steps its own AnimationMixer + morph targets internally;
-        // static fallback runs procedural 2-bone IK. Never both!
+        // static fallback runs procedural/static TPS animator. Never both!
         animator.update(safeDt, tpsInput);
       },
       dispose: () => {
@@ -2055,17 +2198,26 @@ export async function instantiateSecretCharacter(
       },
     };
   } catch (err) {
-    console.warn('[Bodycam] Failed to instantiate secret character clone:', err);
+    console.warn(`[Bodycam] Failed to instantiate secret skin "${skinId}" clone:`, err);
     return null;
   }
 }
 
 export const loadSecretCharacterModel = instantiateSecretCharacter;
 
-export function disposeSecretCharacterTemplateCache(): void {
-  if (cachedTemplate) {
-    disposeCharacterObject3D(cachedTemplate.scene);
-    cachedTemplate = null;
+export function disposeSecretCharacterTemplateCache(skinId?: SecretSkinId): void {
+  if (skinId) {
+    const t = cachedTemplates.get(skinId);
+    if (t) {
+      disposeCharacterObject3D(t.scene);
+      cachedTemplates.delete(skinId);
+    }
+    cachedTemplatePromises.delete(skinId);
+    return;
   }
-  cachedTemplatePromise = null;
+  cachedTemplates.forEach((t) => {
+    disposeCharacterObject3D(t.scene);
+  });
+  cachedTemplates.clear();
+  cachedTemplatePromises.clear();
 }

@@ -66,6 +66,8 @@ export interface TpsAnimationInput {
   isDead?: boolean;
   deathElapsedSec?: number;
   weaponKind: TpsWeaponKind;
+  /** Optional monotonically increasing counter incremented on weapon slot swap (1/2/3) */
+  weaponSwapNonce?: number;
 }
 
 interface CapturedBone {
@@ -211,7 +213,11 @@ export function detectTpsRigBones(root: THREE.Object3D): TpsRigBones {
       result.hips = b;
       continue;
     }
-    if (!result.chest && /(chest|upperchest|spine2|upper_0|upperbody)/i.test(n) && !/arm|leg|thigh/i.test(n)) {
+    if (
+      !result.chest &&
+      /(chest|upperchest|spine2|upper_0|upperbody)/i.test(n) &&
+      !/arm|leg|thigh|bone\s*chest|breast/i.test(n)
+    ) {
       result.chest = b;
       continue;
     }
@@ -686,7 +692,68 @@ export function createTpsCharacterAnimator(
     model.position.y = baseModelPosY - pelvisDrop + pelvisBob;
 
     if (!hasUsableRig) {
-      model.rotation.x = -slideBlend * 0.6;
+      model.rotation.x = -slideBlend * 0.6 + sprintBlend * 0.08 + airBlend * -0.05;
+      model.rotation.z = Math.sin(walkPhase) * 0.032 * walkWeight - smoothedStrafe * 0.05 * (1 - slideBlend);
+      const holdingGunStatic = currentWeaponKind !== 'none';
+      weaponRig.root.visible = holdingGunStatic;
+      if (!holdingGunStatic) return;
+
+      const isPistolS = currentWeaponKind === 'pistol';
+      const isSniperS = currentWeaponKind === 'sniper';
+      const isMeleeS = currentWeaponKind === 'melee';
+      rootContainer.updateMatrixWorld(true);
+      rootContainer.getWorldQuaternion(_qModelW);
+      _qModelInv.copy(_qModelW).invert();
+
+      const wx = isPistolS ? -0.14 : -0.19 + adsBlend * 0.025 + sprintBlend * 0.04;
+      const wy =
+        (isPistolS ? 1.28 : isSniperS ? 1.32 : 1.3) -
+        pelvisDrop +
+        pelvisBob * 0.6 +
+        breath * 0.008 +
+        adsBlend * 0.04 -
+        drawArc * 0.22;
+      const wz =
+        (isPistolS ? 0.34 : isSniperS ? 0.22 : 0.22) +
+        adsBlend * 0.03 -
+        safeRecoil * 0.065 -
+        slideBlend * 0.04;
+
+      weaponRig.root.position.set(wx, wy, wz);
+      weaponRig.root.updateMatrixWorld(true);
+      weaponRig.root.getWorldPosition(_vWeaponPos);
+
+      if (input.aimWorldPoint && !isMeleeS && sprintBlend < 0.7 && drawArc < 0.3) {
+        _vAimDir.subVectors(input.aimWorldPoint, _vWeaponPos);
+        if (_vAimDir.lengthSq() > 1.0) {
+          _vAimDir.normalize();
+        } else {
+          _vAimDir
+            .set(0, Math.sin(clampedPitch), Math.cos(clampedPitch))
+            .normalize()
+            .applyQuaternion(_qModelW);
+        }
+      } else {
+        _vAimDir
+          .set(0, Math.sin(clampedPitch), Math.cos(clampedPitch))
+          .normalize()
+          .applyQuaternion(_qModelW);
+      }
+
+      _vLookPos.copy(_vWeaponPos).sub(_vAimDir);
+      _mLook.lookAt(_vWeaponPos, _vLookPos, _vCharUp);
+      _qA.setFromRotationMatrix(_mLook);
+      weaponRig.root.quaternion.copy(_qModelInv).multiply(_qA);
+
+      const recoilPitchS = -safeRecoil * (isSniperS ? 0.22 : isPistolS ? 0.2 : 0.13);
+      const sprintYawS = sprintBlend * 0.42 * (1 - adsBlend);
+      const slideRollS = slideBlend * 0.32;
+      const reloadRollS = input.isReloading ? Math.sin(Math.min(1, input.reloadProgress01) * Math.PI) * -0.38 : 0;
+      const drawPitchS = drawArc * 0.58;
+      _eulerTmp.set(recoilPitchS + drawPitchS, sprintYawS, slideRollS + reloadRollS, 'YXZ');
+      _qB.setFromEuler(_eulerTmp);
+      weaponRig.root.quaternion.multiply(_qB);
+      weaponRig.root.updateMatrixWorld(true);
       return;
     }
 

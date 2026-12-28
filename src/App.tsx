@@ -295,7 +295,9 @@ import {
   claimDailyFreeSpin,
   equipCosmeticItem,
   executeLuckySpin,
+  getActiveSecretSkinChoice,
   getCosmeticItem,
+  getSecretEnemySkinMode,
   isCandyCaneSovereignKill,
   isEclipseBreacherKill,
   isFrostbiteKatanaKill,
@@ -308,15 +310,21 @@ import {
   loadCosmeticsState,
   recordKillsForSpinReward,
   resolveEffectiveMuzzleFlashColorInt,
+  resolveEffectiveOfflineEnemySkin,
   resolveEffectiveTracerColorInt,
   resolveRemoteWeaponSkinAccentHex,
   resolveTempestRainbowColorInt,
   saveCosmeticsState,
+  setActiveSecretSkin,
   setSecretCharacterEquipped,
   setSecretEnemySkinEnabled,
+  setSecretEnemySkinMode,
   toOnlineSyncedCosmetics,
   unlockCosmeticItem,
   unlockSecretCharacter,
+  type SecretEnemySkinMode,
+  type SecretPlayerSkinChoice,
+  type SecretSkinId,
 } from './game/cosmetics';
 import {
   instantiateSecretCharacter,
@@ -418,8 +426,8 @@ import { lazyWithPreload } from './utils/lazyWithPreload';
 const RedeemCodeSection = lazyWithPreload(() =>
   import('./components/RedeemCodeSection').then((m) => ({ default: m.RedeemCodeSection }))
 );
-const SecretCharacterPreview3D = React.lazy(() =>
-  import('./components/SecretCharacterPreview3D').then((m) => ({ default: m.SecretCharacterPreview3D }))
+const SecretSkinsPanel = React.lazy(() =>
+  import('./components/SecretSkinsPanel').then((m) => ({ default: m.SecretSkinsPanel }))
 );
 const SECRET_CHARACTER_ACTION_EVENT = 'bodycam:secret-character-action';
 import { VoidSniperScope } from './components/VoidSniperScope';
@@ -2044,12 +2052,34 @@ export default function App() {
     setCosmeticsState(res.state);
   }, []);
 
+  const handleSetActiveSecretSkin = useCallback((skinId: SecretPlayerSkinChoice) => {
+    const next = setActiveSecretSkin(cosmeticsStateRef.current, skinId);
+    cosmeticsStateRef.current = next;
+    saveCosmeticsState(next);
+    setCosmeticsState(next);
+    engineApiRef.current?.syncOfflineSecretCharacter();
+    if (getSecretEnemySkinMode(next) === 'equipped') {
+      engineApiRef.current?.syncOfflineEnemySkins();
+    }
+  }, []);
+
   const handleSetSecretCharacterEquipped = useCallback((equipped: boolean) => {
     const next = setSecretCharacterEquipped(cosmeticsStateRef.current, equipped);
     cosmeticsStateRef.current = next;
     saveCosmeticsState(next);
     setCosmeticsState(next);
     engineApiRef.current?.syncOfflineSecretCharacter();
+    if (getSecretEnemySkinMode(next) === 'equipped') {
+      engineApiRef.current?.syncOfflineEnemySkins();
+    }
+  }, []);
+
+  const handleSetSecretEnemySkinMode = useCallback((mode: SecretEnemySkinMode) => {
+    const next = setSecretEnemySkinMode(cosmeticsStateRef.current, mode);
+    cosmeticsStateRef.current = next;
+    saveCosmeticsState(next);
+    setCosmeticsState(next);
+    engineApiRef.current?.syncOfflineEnemySkins();
   }, []);
 
   const handleSetSecretEnemySkinEnabled = useCallback((enabled: boolean) => {
@@ -2076,19 +2106,37 @@ export default function App() {
 
   useEffect(() => {
     const onSecretAction = (ev: Event) => {
-      const detail = (ev as CustomEvent<{ type?: string; equipped?: boolean; enabled?: boolean }>).detail;
+      const detail = (
+        ev as CustomEvent<{
+          type?: string;
+          equipped?: boolean;
+          enabled?: boolean;
+          skinId?: SecretPlayerSkinChoice;
+          mode?: SecretEnemySkinMode;
+        }>
+      ).detail;
       if (!detail || typeof detail !== 'object') return;
       if (detail.type === 'unlock') {
         handleUnlockSecretCharacter();
+      } else if (detail.type === 'select_skin' && detail.skinId) {
+        handleSetActiveSecretSkin(detail.skinId);
       } else if (detail.type === 'equip') {
         handleSetSecretCharacterEquipped(Boolean(detail.equipped));
+      } else if (detail.type === 'enemy_skin_mode' && detail.mode) {
+        handleSetSecretEnemySkinMode(detail.mode);
       } else if (detail.type === 'enemy_skin') {
         handleSetSecretEnemySkinEnabled(Boolean(detail.enabled));
       }
     };
     window.addEventListener(SECRET_CHARACTER_ACTION_EVENT, onSecretAction);
     return () => window.removeEventListener(SECRET_CHARACTER_ACTION_EVENT, onSecretAction);
-  }, [handleUnlockSecretCharacter, handleSetSecretCharacterEquipped, handleSetSecretEnemySkinEnabled]);
+  }, [
+    handleUnlockSecretCharacter,
+    handleSetActiveSecretSkin,
+    handleSetSecretCharacterEquipped,
+    handleSetSecretEnemySkinMode,
+    handleSetSecretEnemySkinEnabled,
+  ]);
 
   const openModalUrgent = useCallback((modalKey: string, openFn: () => void) => {
     markModalOpenStart(modalKey);
@@ -5355,6 +5403,8 @@ export default function App() {
       secretVisualHideMeshes: THREE.Object3D[];
       secretHitboxSwapMeshes: THREE.Mesh[];
       secretCharVisual: LoadedSecretCharacter | null;
+      secretCharSkinId: SecretSkinId | null;
+      secretCharPendingSkinId: SecretSkinId | null;
       secretCharAbortCtrl: AbortController | null;
     }
 
@@ -5570,13 +5620,34 @@ export default function App() {
       opacity: 0,
     });
 
+    let offlineEnemyRandomSkinCounter = 0;
+
     function isOfflineSecretEnemySkinActive(): boolean {
       return (
         !peerManager.getRoom() &&
         !isOgModeRef.current &&
         cosmeticsStateRef.current.secretCharacterUnlocked === true &&
-        cosmeticsStateRef.current.secretEnemySkinEnabled === true
+        getSecretEnemySkinMode(cosmeticsStateRef.current) !== 'off'
       );
+    }
+
+    function pickOfflineEnemyTargetSkinId(e: EnemyBot, forceReassign = false): SecretSkinId | null {
+      if (!isOfflineSecretEnemySkinActive()) return null;
+      const mode = getSecretEnemySkinMode(cosmeticsStateRef.current);
+      if (mode === 'off') return null;
+      if (mode === 'random') {
+        if (!forceReassign && (e.secretCharSkinId || e.secretCharPendingSkinId)) {
+          return e.secretCharSkinId ?? e.secretCharPendingSkinId;
+        }
+        // Distribute across all 5 unlocked skins cleanly with round-robin + jitter so waves show rich variety
+        const unlockedCount = Math.max(1, cosmeticsStateRef.current.unlockedSecretSkins?.length ?? 5);
+        const slot = (offlineEnemyRandomSkinCounter++ % unlockedCount) / unlockedCount;
+        return resolveEffectiveOfflineEnemySkin(
+          cosmeticsStateRef.current,
+          Math.min(0.999, slot + 0.01)
+        );
+      }
+      return resolveEffectiveOfflineEnemySkin(cosmeticsStateRef.current);
     }
 
     function setBotDefaultVisualsMasked(e: EnemyBot, masked: boolean) {
@@ -5606,6 +5677,8 @@ export default function App() {
         e.secretCharAbortCtrl.abort();
         e.secretCharAbortCtrl = null;
       }
+      e.secretCharPendingSkinId = null;
+      e.secretCharSkinId = null;
       if (e.secretCharVisual) {
         e.root.remove(e.secretCharVisual.root);
         e.secretCharVisual.dispose();
@@ -5614,21 +5687,29 @@ export default function App() {
       setBotDefaultVisualsMasked(e, false);
     }
 
-    function applyOfflineEnemySecretSkin(e: EnemyBot) {
-      if (!isOfflineSecretEnemySkinActive() || !e.alive) {
+    function applyOfflineEnemySecretSkin(e: EnemyBot, forceReassign = false) {
+      const targetSkinId = e.alive ? pickOfflineEnemyTargetSkinId(e, forceReassign) : null;
+      if (!targetSkinId) {
         removeOfflineEnemySecretSkin(e);
         return;
       }
-      if (e.secretCharVisual) {
+      if (e.secretCharVisual && e.secretCharSkinId === targetSkinId) {
         setBotDefaultVisualsMasked(e, true);
         e.secretCharVisual.root.visible = true;
         return;
       }
-      if (e.secretCharAbortCtrl) return;
+      if (e.secretCharAbortCtrl && e.secretCharPendingSkinId === targetSkinId) {
+        return;
+      }
+      // Cleanly replace mismatched skin or abort stale pending load
+      removeOfflineEnemySecretSkin(e);
+
       const ctrl = new AbortController();
       e.secretCharAbortCtrl = ctrl;
+      e.secretCharPendingSkinId = targetSkinId;
 
       void instantiateSecretCharacter({
+        skinId: targetSkinId,
         targetHeight: STANDARD_CHARACTER_HEIGHT,
         maxAnisotropy: isMobileDevice ? 1 : maxAniso,
         initialWeaponKind: 'rifle',
@@ -5637,6 +5718,7 @@ export default function App() {
       }).then((inst) => {
         if (e.secretCharAbortCtrl === ctrl) {
           e.secretCharAbortCtrl = null;
+          e.secretCharPendingSkinId = null;
         }
         const stillValid =
           !ctrl.signal.aborted &&
@@ -5647,7 +5729,12 @@ export default function App() {
           inst?.dispose();
           return;
         }
+        if (e.secretCharVisual) {
+          e.root.remove(e.secretCharVisual.root);
+          e.secretCharVisual.dispose();
+        }
         e.secretCharVisual = inst;
+        e.secretCharSkinId = targetSkinId;
         inst.root.position.set(0, 0, 0);
         inst.root.rotation.set(0, 0, 0);
         e.root.add(inst.root);
@@ -5657,10 +5744,11 @@ export default function App() {
 
     function syncOfflineEnemySkins() {
       const enabled = isOfflineSecretEnemySkinActive();
+      const isRandomMode = getSecretEnemySkinMode(cosmeticsStateRef.current) === 'random';
       for (let i = 0; i < enemies.length; i++) {
         const e = enemies[i];
         if (enabled && e.alive) {
-          applyOfflineEnemySecretSkin(e);
+          applyOfflineEnemySecretSkin(e, isRandomMode);
         } else {
           removeOfflineEnemySecretSkin(e);
         }
@@ -5836,6 +5924,8 @@ export default function App() {
         secretVisualHideMeshes,
         secretHitboxSwapMeshes,
         secretCharVisual: null,
+        secretCharSkinId: null,
+        secretCharPendingSkinId: null,
         secretCharAbortCtrl: null,
       };
 
@@ -6906,6 +6996,8 @@ export default function App() {
       updateBuffHUD();
     }
 
+    let localWeaponSwapNonce = 0;
+
     function selectWeapon(idx: number, forceAllow = false) {
       if (idx < 0 || idx >= WEAPONS.length) return;
       if (!forceAllow && !isWeaponAllowed(idx)) {
@@ -6963,6 +7055,9 @@ export default function App() {
         }
       });
       const next3pWeaponKind = resolveSecretCharWeaponKind(WEAPONS[idx]?.id);
+      if (switched) {
+        localWeaponSwapNonce += 1;
+      }
       localPlayer3pSecretChar?.setWeaponKind(next3pWeaponKind);
       localPlayer3pDefaultVisual.animator.setWeaponKind(next3pWeaponKind);
       syncSniperScopeState();
@@ -10455,16 +10550,24 @@ export default function App() {
     localPlayer3pGroup.add(localPlayer3pDefaultVisual.root);
 
     let localPlayer3pSecretChar: LoadedSecretCharacter | null = null;
+    let localPlayer3pSecretSkinId: SecretSkinId | null = null;
     let localPlayer3pSecretAbort: AbortController | null = null;
-    let localPlayer3pSecretLoading = false;
+    let localPlayer3pSecretLoadingSkinId: SecretSkinId | null = null;
+
+    function getDesiredLocal3pSecretSkinId(): SecretSkinId | null {
+      if (
+        peerManager.getRoom() ||
+        isOgModeRef.current ||
+        cosmeticsStateRef.current.secretCharacterUnlocked !== true
+      ) {
+        return null;
+      }
+      const activeChoice = getActiveSecretSkinChoice(cosmeticsStateRef.current);
+      return activeChoice === 'default' ? null : activeChoice;
+    }
 
     function isLocal3pSecretAvatarAllowed(): boolean {
-      return (
-        !peerManager.getRoom() &&
-        !isOgModeRef.current &&
-        cosmeticsStateRef.current.secretCharacterUnlocked === true &&
-        cosmeticsStateRef.current.secretCharacterEquipped === true
-      );
+      return getDesiredLocal3pSecretSkinId() !== null;
     }
 
     function disposeLocalPlayer3pCharacter() {
@@ -10472,7 +10575,8 @@ export default function App() {
         localPlayer3pSecretAbort.abort();
         localPlayer3pSecretAbort = null;
       }
-      localPlayer3pSecretLoading = false;
+      localPlayer3pSecretLoadingSkinId = null;
+      localPlayer3pSecretSkinId = null;
       if (localPlayer3pSecretChar) {
         localPlayer3pGroup.remove(localPlayer3pSecretChar.root);
         localPlayer3pSecretChar.dispose();
@@ -10487,17 +10591,19 @@ export default function App() {
       const activeKind = resolveSecretCharWeaponKind(activeW?.id);
       localPlayer3pDefaultVisual.animator.setWeaponKind(activeKind);
 
-      const wantSecret =
-        (screenStateRef.current === 'playing' || screenStateRef.current === 'paused') &&
-        cameraViewModeRef.current === '3p' &&
-        isLocal3pSecretAvatarAllowed();
+      const inMatch = screenStateRef.current === 'playing' || screenStateRef.current === 'paused';
+      const desiredSkinId =
+        inMatch && cameraViewModeRef.current === '3p'
+          ? getDesiredLocal3pSecretSkinId()
+          : null;
 
-      if (!wantSecret) {
+      if (!desiredSkinId) {
         if (localPlayer3pSecretAbort) {
           localPlayer3pSecretAbort.abort();
           localPlayer3pSecretAbort = null;
         }
-        localPlayer3pSecretLoading = false;
+        localPlayer3pSecretLoadingSkinId = null;
+        localPlayer3pSecretSkinId = null;
         if (localPlayer3pSecretChar) {
           localPlayer3pGroup.remove(localPlayer3pSecretChar.root);
           localPlayer3pSecretChar.dispose();
@@ -10507,19 +10613,34 @@ export default function App() {
         return;
       }
 
-      if (localPlayer3pSecretChar) {
+      if (localPlayer3pSecretChar && localPlayer3pSecretSkinId === desiredSkinId) {
         localPlayer3pDefaultVisual.root.visible = false;
         localPlayer3pSecretChar.root.visible = true;
         localPlayer3pSecretChar.setWeaponKind(activeKind);
         return;
       }
 
-      if (localPlayer3pSecretLoading) return;
-      localPlayer3pSecretLoading = true;
+      if (localPlayer3pSecretLoadingSkinId === desiredSkinId) return;
+
+      // Abort any stale pending load and unmount previous skin immediately so zero phantom avatars exist
+      if (localPlayer3pSecretAbort) {
+        localPlayer3pSecretAbort.abort();
+        localPlayer3pSecretAbort = null;
+      }
+      if (localPlayer3pSecretChar) {
+        localPlayer3pGroup.remove(localPlayer3pSecretChar.root);
+        localPlayer3pSecretChar.dispose();
+        localPlayer3pSecretChar = null;
+        localPlayer3pSecretSkinId = null;
+      }
+      localPlayer3pDefaultVisual.root.visible = true;
+
+      localPlayer3pSecretLoadingSkinId = desiredSkinId;
       const ctrl = new AbortController();
       localPlayer3pSecretAbort = ctrl;
 
       void instantiateSecretCharacter({
+        skinId: desiredSkinId,
         targetHeight: STANDARD_CHARACTER_HEIGHT,
         maxAnisotropy: isMobileDevice ? 1 : maxAniso,
         initialWeaponKind: activeKind,
@@ -10528,13 +10649,13 @@ export default function App() {
       }).then((inst) => {
         if (localPlayer3pSecretAbort === ctrl) {
           localPlayer3pSecretAbort = null;
+          localPlayer3pSecretLoadingSkinId = null;
         }
-        localPlayer3pSecretLoading = false;
         const stillValid =
           !ctrl.signal.aborted &&
           (screenStateRef.current === 'playing' || screenStateRef.current === 'paused') &&
           cameraViewModeRef.current === '3p' &&
-          isLocal3pSecretAvatarAllowed();
+          getDesiredLocal3pSecretSkinId() === desiredSkinId;
         if (!inst || !stillValid) {
           inst?.dispose();
           return;
@@ -10545,6 +10666,7 @@ export default function App() {
           localPlayer3pSecretChar.dispose();
         }
         localPlayer3pSecretChar = inst;
+        localPlayer3pSecretSkinId = desiredSkinId;
         inst.root.position.set(0, 0, 0);
         inst.root.rotation.set(0, 0, 0);
         inst.setWeaponKind(resolveSecretCharWeaponKind(WEAPONS[currentWeaponIdx]?.id));
@@ -10609,7 +10731,8 @@ export default function App() {
         localPlayer3pSecretAbort.abort();
         localPlayer3pSecretAbort = null;
       }
-      localPlayer3pSecretLoading = false;
+      localPlayer3pSecretLoadingSkinId = null;
+      localPlayer3pSecretSkinId = null;
       if (localPlayer3pSecretChar) {
         localPlayer3pGroup.remove(localPlayer3pSecretChar.root);
         localPlayer3pSecretChar.dispose();
@@ -12593,6 +12716,7 @@ export default function App() {
         _player3pTpsInput.isDead = false;
         _player3pTpsInput.deathElapsedSec = 0;
         _player3pTpsInput.weaponKind = activeWeaponKind;
+        _player3pTpsInput.weaponSwapNonce = localWeaponSwapNonce;
 
         if (localPlayer3pSecretChar && isLocal3pSecretAvatarAllowed()) {
           localPlayer3pDefaultVisual.root.visible = false;
@@ -12622,7 +12746,7 @@ export default function App() {
           );
           const activeAvatarName =
             localPlayer3pSecretChar && isLocal3pSecretAvatarAllowed()
-              ? 'secret_char_1111'
+              ? `secret_${localPlayer3pSecretChar.skinId}`
               : 'default_soldier';
           const activeMetrics =
             localPlayer3pSecretChar && isLocal3pSecretAvatarAllowed()
@@ -14694,6 +14818,12 @@ export default function App() {
         case 'SET_SECRET_CHARACTER_ENEMY_SKIN':
           handleSetSecretEnemySkinEnabled(action.enabled);
           break;
+        case 'SET_ACTIVE_SECRET_SKIN':
+          handleSetActiveSecretSkin(action.skinId);
+          break;
+        case 'SET_SECRET_ENEMY_SKIN_MODE':
+          handleSetSecretEnemySkinMode(action.mode);
+          break;
         case 'CLAIM_DAILY_MISSION': {
           const res = claimDailyMissionReward(dailyMissionsStateRef.current, action.missionId);
           dailyMissionsStateRef.current = res.state;
@@ -14831,7 +14961,9 @@ export default function App() {
       handleUnlockRewardFromRedeem,
       handleEquipRewardFromRedeem,
       handleUnlockSecretCharacter,
+      handleSetActiveSecretSkin,
       handleSetSecretCharacterEquipped,
+      handleSetSecretEnemySkinMode,
       handleSetSecretEnemySkinEnabled,
       handleEquipCosmetic,
       handleUiFeedback,
@@ -18665,9 +18797,13 @@ export default function App() {
                 secretCharacterUnlocked={Boolean(cosmeticsState.secretCharacterUnlocked)}
                 secretCharacterEquipped={Boolean(cosmeticsState.secretCharacterEquipped)}
                 secretEnemySkinEnabled={Boolean(cosmeticsState.secretEnemySkinEnabled)}
+                activeSecretSkinId={cosmeticsState.activeSecretSkinId}
+                secretEnemySkinMode={cosmeticsState.secretEnemySkinMode}
                 onUnlockSecretCharacter={handleUnlockSecretCharacter}
                 onSetSecretCharacterEquipped={handleSetSecretCharacterEquipped}
                 onSetSecretEnemySkinEnabled={handleSetSecretEnemySkinEnabled}
+                onSetActiveSecretSkin={handleSetActiveSecretSkin}
+                onSetSecretEnemySkinMode={handleSetSecretEnemySkinMode}
                 onUnlockReward={handleUnlockRewardFromRedeem}
                 onEquipReward={handleEquipRewardFromRedeem}
                 onPlayRevealSound={(rarity) => engineApiRef.current?.playSpinReveal(rarity || 'legendary')}
@@ -18997,79 +19133,34 @@ export default function App() {
               if (e.target === e.currentTarget) setShowClassicSecretCharModal(false);
             }}
           >
-            <div className="redeem-reveal-card theme-void">
+            <div
+              className="redeem-reveal-card theme-void"
+              style={{ maxHeight: '92dvh', overflowY: 'auto', padding: '14px 16px' }}
+            >
               <div className="redeem-reveal-kicker is-void" dir="ltr">
-                ◈ SECRET CHARACTER ◈
+                ◈ SECRET CHARACTERS (5 SKINS) ◈
               </div>
               <h3 className="redeem-reveal-title">{SECRET_CHARACTER_LABEL_FA}</h3>
-              <div className="redeem-reveal-sub">
+              <div className="redeem-reveal-sub" style={{ marginBottom: '8px' }}>
                 فقط برای نمایش منوی اصلی و حالت آفلاین / تمرین
               </div>
-              <div className="redeem-reveal-3d-wrap">
-                <Suspense
-                  fallback={
-                    <div className="redeem-3d-loading">در حال بارگذاری نمایش سه‌بعدی...</div>
-                  }
-                >
-                  <SecretCharacterPreview3D compact reducedMotion={reducedMotion} />
-                </Suspense>
-              </div>
-              <button
-                type="button"
-                data-testid="classic-secret-char-enemy-skin-toggle"
-                aria-pressed={Boolean(cosmeticsState.secretEnemySkinEnabled)}
-                onClick={() =>
-                  handleSetSecretEnemySkinEnabled(!cosmeticsState.secretEnemySkinEnabled)
+              <Suspense
+                fallback={
+                  <div className="redeem-3d-loading">در حال بارگذاری نمایش سه‌بعدی...</div>
                 }
-                style={{
-                  width: '100%',
-                  marginTop: '10px',
-                  padding: '9px 12px',
-                  borderRadius: '10px',
-                  border: cosmeticsState.secretEnemySkinEnabled
-                    ? '1px solid rgba(45, 212, 191, 0.65)'
-                    : '1px solid rgba(148, 163, 184, 0.28)',
-                  background: cosmeticsState.secretEnemySkinEnabled
-                    ? 'rgba(13, 148, 136, 0.22)'
-                    : 'rgba(15, 23, 42, 0.62)',
-                  color: '#f1f5f9',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: '8px',
-                  fontSize: '12px',
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                }}
               >
-                <span>اعمال اسکین مخفی روی دشمنان (حالت آفلاین)</span>
-                <span
-                  dir="ltr"
-                  style={{
-                    padding: '2px 8px',
-                    borderRadius: '999px',
-                    fontSize: '11px',
-                    fontWeight: 800,
-                    background: cosmeticsState.secretEnemySkinEnabled
-                      ? '#14b8a6'
-                      : 'rgba(148, 163, 184, 0.22)',
-                    color: cosmeticsState.secretEnemySkinEnabled ? '#042f2e' : '#cbd5e1',
-                  }}
-                >
-                  {cosmeticsState.secretEnemySkinEnabled ? 'ON' : 'OFF'}
-                </span>
-              </button>
+                <SecretSkinsPanel
+                  activeSkinId={getActiveSecretSkinChoice(cosmeticsState)}
+                  enemySkinMode={getSecretEnemySkinMode(cosmeticsState)}
+                  reducedMotion={reducedMotion}
+                  compact
+                  showPreview3D
+                  testIdPrefix="classic-secret-skins"
+                  onSelectPlayerSkin={handleSetActiveSecretSkin}
+                  onSelectEnemySkinMode={handleSetSecretEnemySkinMode}
+                />
+              </Suspense>
               <div className="redeem-reveal-actions">
-                <button
-                  type="button"
-                  className="spin-equip-btn primary"
-                  data-testid="classic-secret-char-toggle-equip"
-                  onClick={() =>
-                    handleSetSecretCharacterEquipped(!cosmeticsState.secretCharacterEquipped)
-                  }
-                >
-                  {cosmeticsState.secretCharacterEquipped ? 'بازگشت به پیش‌فرض' : 'انتخاب کاراکتر'}
-                </button>
                 <button
                   type="button"
                   className="spin-close-reveal-btn"

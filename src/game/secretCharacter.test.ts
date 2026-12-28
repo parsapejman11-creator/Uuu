@@ -8,9 +8,17 @@ import {
   COSMETIC_ITEM_BY_ID,
   SECRET_CHARACTER_ID,
   SECRET_CHARACTER_LABEL_FA,
+  SECRET_SKIN_IDS,
+  SECRET_SKIN_REGISTRY,
   createInitialCosmeticsState,
+  getActiveSecretSkinChoice,
+  getSecretEnemySkinMode,
+  getUnlockedSecretSkins,
+  resolveEffectiveOfflineEnemySkin,
+  setActiveSecretSkin,
   setSecretCharacterEquipped,
   setSecretEnemySkinEnabled,
+  setSecretEnemySkinMode,
   toOnlineSyncedCosmetics,
   unlockSecretCharacter,
   validateCosmeticsState,
@@ -50,47 +58,87 @@ test('Secret character code 1111 normalizes ASCII, Persian, Arabic digits and wh
   }
 });
 
-test('Secret character state persists in CosmeticsState and enforces unlock-before-equip and enemy skin toggle', () => {
+test('Secret 5-skin state persists in CosmeticsState, migrates legacy secret_char_1111 users, and enforces unlock-before-equip and enemy skin modes', () => {
   const initial = createInitialCosmeticsState('2026-12-27');
   assert.equal(initial.secretCharacterUnlocked, undefined);
   assert.equal(initial.secretCharacterEquipped, undefined);
   assert.equal(initial.secretEnemySkinEnabled, undefined);
+  assert.deepEqual(getUnlockedSecretSkins(initial), []);
+  assert.equal(getActiveSecretSkinChoice(initial), 'default');
+  assert.equal(getSecretEnemySkinMode(initial), 'off');
+  assert.equal(resolveEffectiveOfflineEnemySkin(initial), null);
 
   // Equipping or enabling enemy skin before unlock must be ignored
   const beforeUnlockEquip = setSecretCharacterEquipped(initial, true);
   assert.equal(beforeUnlockEquip.secretCharacterUnlocked, undefined);
   assert.equal(beforeUnlockEquip.secretCharacterEquipped, undefined);
+  const beforeUnlockSkin = setActiveSecretSkin(initial, 'gwen');
+  assert.equal(beforeUnlockSkin.secretCharacterUnlocked, undefined);
   const beforeUnlockEnemy = setSecretEnemySkinEnabled(initial, true);
   assert.equal(beforeUnlockEnemy.secretCharacterUnlocked, undefined);
   assert.equal(beforeUnlockEnemy.secretEnemySkinEnabled, undefined);
 
-  // Unlock once
+  // Unlock once via code 1111 -> unlocks ALL 5 secret skins together
   const firstUnlock = unlockSecretCharacter(initial);
   assert.equal(firstUnlock.unlocked, true);
   assert.equal(firstUnlock.alreadyOwned, false);
   assert.equal(firstUnlock.state.secretCharacterUnlocked, true);
+  assert.deepEqual(firstUnlock.state.unlockedSecretSkins, ['hinata', 'gwen', 'nami', 'tashigi', 'hancock']);
 
   // Second unlock reports alreadyOwned
   const secondUnlock = unlockSecretCharacter(firstUnlock.state);
   assert.equal(secondUnlock.unlocked, false);
   assert.equal(secondUnlock.alreadyOwned, true);
 
-  // Equip + enable offline enemy skin and survive validateCosmeticsState round-trip
-  const equippedState = setSecretEnemySkinEnabled(
-    setSecretCharacterEquipped(firstUnlock.state, true),
-    true
+  // Select specific skin + Random Mix enemy skin mode and survive validateCosmeticsState round-trip
+  const equippedState = setSecretEnemySkinMode(
+    setActiveSecretSkin(firstUnlock.state, 'hancock'),
+    'random'
   );
+  assert.equal(equippedState.activeSecretSkinId, 'hancock');
   assert.equal(equippedState.secretCharacterEquipped, true);
+  assert.equal(equippedState.secretEnemySkinMode, 'random');
   assert.equal(equippedState.secretEnemySkinEnabled, true);
   const reloaded = validateCosmeticsState(JSON.parse(JSON.stringify(equippedState)), '2026-12-27');
   assert.equal(reloaded.secretCharacterUnlocked, true);
+  assert.equal(reloaded.activeSecretSkinId, 'hancock');
   assert.equal(reloaded.secretCharacterEquipped, true);
+  assert.equal(reloaded.secretEnemySkinMode, 'random');
   assert.equal(reloaded.secretEnemySkinEnabled, true);
+
+  // Random Mix distributes across all 5 unlocked skins cleanly
+  const sampled = [0.05, 0.25, 0.45, 0.65, 0.85].map((u) => resolveEffectiveOfflineEnemySkin(reloaded, u));
+  assert.deepEqual(sampled, ['hinata', 'gwen', 'nami', 'tashigi', 'hancock']);
+
+  // Specific enemy skin mode
+  const tashigiEnemies = setSecretEnemySkinMode(reloaded, 'tashigi');
+  assert.equal(resolveEffectiveOfflineEnemySkin(tashigiEnemies), 'tashigi');
+
+  // Equipped enemy skin mode mirrors active player skin
+  const equippedEnemies = setSecretEnemySkinMode(reloaded, 'equipped');
+  assert.equal(resolveEffectiveOfflineEnemySkin(equippedEnemies), 'hancock');
+
+  // Legacy migration: existing users with secretCharacterUnlocked=true & secretCharacterEquipped=true migrate to 'hinata' + all 5 unlocked
+  const migrated = validateCosmeticsState(
+    {
+      ...initial,
+      secretCharacterUnlocked: true,
+      secretCharacterEquipped: true,
+      secretEnemySkinEnabled: true,
+    },
+    '2026-12-27'
+  );
+  assert.equal(migrated.secretCharacterUnlocked, true);
+  assert.equal(migrated.activeSecretSkinId, 'hinata');
+  assert.equal(migrated.secretEnemySkinMode, 'equipped');
+  assert.deepEqual(migrated.unlockedSecretSkins, ['hinata', 'gwen', 'nami', 'tashigi', 'hancock']);
 
   // Unequip & disable enemy skin cleanly
   const unequipped = setSecretEnemySkinEnabled(setSecretCharacterEquipped(reloaded, false), false);
   assert.equal(unequipped.secretCharacterUnlocked, true);
+  assert.equal(unequipped.activeSecretSkinId, 'default');
   assert.equal(unequipped.secretCharacterEquipped, false);
+  assert.equal(unequipped.secretEnemySkinMode, 'off');
   assert.equal(unequipped.secretEnemySkinEnabled, false);
 
   // Tampered equipped/enemySkin without unlocked=true is rejected by validator
@@ -100,29 +148,38 @@ test('Secret character state persists in CosmeticsState and enforces unlock-befo
       secretCharacterUnlocked: false,
       secretCharacterEquipped: true,
       secretEnemySkinEnabled: true,
+      activeSecretSkinId: 'gwen',
+      secretEnemySkinMode: 'random',
     },
     '2026-12-27'
   );
   assert.equal(tampered.secretCharacterUnlocked, undefined);
   assert.equal(tampered.secretCharacterEquipped, undefined);
   assert.equal(tampered.secretEnemySkinEnabled, undefined);
+  assert.equal(tampered.activeSecretSkinId, undefined);
+  assert.equal(tampered.secretEnemySkinMode, undefined);
 });
 
-test('Secret character is strictly excluded from all Spins, catalog allowlists, and online sync', () => {
-  assert.equal(COSMETIC_ITEM_BY_ID.has(SECRET_CHARACTER_ID), false);
-  assert.equal(COSMETIC_ITEMS.some((i) => i.id === SECRET_CHARACTER_ID), false);
-  assert.equal(ALLOWED_REDEEM_REWARD_IDS.has(SECRET_CHARACTER_ID), false);
-  for (const banner of ALL_SPIN_BANNERS) {
-    assert.equal(banner.itemIds.includes(SECRET_CHARACTER_ID), false);
-    assert.notEqual(banner.featuredItemId, SECRET_CHARACTER_ID);
+test('All 5 secret skins are strictly excluded from all Spins, catalog allowlists, and online sync', () => {
+  const forbiddenIds = [SECRET_CHARACTER_ID, ...SECRET_SKIN_IDS, ...SECRET_SKIN_IDS.map((s) => `secret_${s}`)];
+  for (const id of forbiddenIds) {
+    assert.equal(COSMETIC_ITEM_BY_ID.has(id), false);
+    assert.equal(COSMETIC_ITEMS.some((i) => i.id === id), false);
+    assert.equal(ALLOWED_REDEEM_REWARD_IDS.has(id), false);
+    for (const banner of ALL_SPIN_BANNERS) {
+      assert.equal(banner.itemIds.includes(id), false);
+      assert.notEqual(banner.featuredItemId, id);
+    }
   }
   const initial = createInitialCosmeticsState('2026-12-27');
   const onlinePayload = toOnlineSyncedCosmetics(initial.equipped);
-  assert.equal(JSON.stringify(onlinePayload).includes(SECRET_CHARACTER_ID), false);
+  for (const id of forbiddenIds) {
+    assert.equal(JSON.stringify(onlinePayload).includes(id), false);
+  }
   assert.equal(SECRET_CHARACTER_LABEL_FA, 'کاراکتر مخفی');
 });
 
-test('Secret character Box3 normalizer scales to target height and aligns feet precisely to y = 0', () => {
+test('Secret character Box3 normalizer scales to target height, aligns feet to y = 0, and verifies all 5 ASCII GLB files exist', () => {
   const group = new THREE.Group();
   const mesh = new THREE.Mesh(new THREE.BoxGeometry(1.6, 1.91, 0.45));
   mesh.position.set(0.12, 1.025, -0.05); // min.y = 0.07, max.y = 1.98
@@ -139,12 +196,20 @@ test('Secret character Box3 normalizer scales to target height and aligns feet p
   assert.ok(Math.abs(center.x) < 1e-3);
   assert.ok(Math.abs(center.z) < 1e-3);
 
-  assert.equal(getSecretCharacterModelUrl('./'), './models/secret_char_1111.glb');
-  assert.equal(getSecretCharacterModelUrl('/'), '/models/secret_char_1111.glb');
+  assert.equal(getSecretCharacterModelUrl('./'), './models/secret_hinata.glb');
+  assert.equal(getSecretCharacterModelUrl('/'), '/models/secret_hinata.glb');
 
-  // Verify the renamed static GLB asset exists in public/models and original filename is absent
   const repoRoot = path.resolve(import.meta.dirname, '../..');
-  assert.equal(fs.existsSync(path.join(repoRoot, 'public/models/secret_char_1111.glb')), true);
+  for (const skin of SECRET_SKIN_REGISTRY) {
+    assert.equal(getSecretCharacterModelUrl(skin.id, './'), `./${skin.modelRelPath}`);
+    assert.equal(getSecretCharacterModelUrl(skin.id, '/'), `/${skin.modelRelPath}`);
+    assert.equal(
+      fs.existsSync(path.join(repoRoot, 'public', skin.modelRelPath)),
+      true,
+      `Missing public/${skin.modelRelPath}`
+    );
+  }
+  assert.equal(fs.existsSync(path.join(repoRoot, 'public/models/secret_char_1111.glb')), false);
 });
 
 test('normalizeSecretCharacterMaterials fixes overexposed PBR values, converts MeshBasicMaterial, and restricts DoubleSide to thin hair/cutout', () => {
@@ -351,40 +416,71 @@ test('Procedural bone detector & animator lowers arms out of T-pose, mounts 3P w
   assert.equal(mixamoDetected.rightHand, mRightHand);
 });
 
-test('secret_char_1111.glb embeds Walk, Gun_Hold_Idle, Tactical_Slide clips and preserves Morph Targets through optimizer + SkeletonUtils.clone + AnimationMixer', async () => {
-  // 1. Inspect the real deployed GLB JSON chunk directly
+test('All 5 secret_*.glb models validate cleanly, 4 animated skins embed all 5 clips, and Morph Targets are preserved through optimizer + SkeletonUtils.clone + AnimationMixer', async () => {
+  // 1. Inspect ALL 5 real deployed GLB JSON chunks directly
   const repoRoot = path.resolve(import.meta.dirname, '../..');
-  const glbBuf = fs.readFileSync(path.join(repoRoot, 'public/models/secret_char_1111.glb'));
-  const jsonLen = glbBuf.readUInt32LE(12);
-  const gltfJson = JSON.parse(glbBuf.subarray(20, 20 + jsonLen).toString('utf8')) as {
-    animations?: Array<{ name?: string; channels?: Array<{ target?: { path?: string } }> }>;
-    meshes?: Array<{ extras?: { targetNames?: string[] } }>;
-  };
+  const expectedAnimatedSkins = new Set(['hinata', 'gwen', 'tashigi', 'hancock']);
+  const expectedMorphSkins = new Set(['hinata', 'gwen', 'tashigi']);
 
-  const animNames = (gltfJson.animations || []).map((a) => a.name || '');
-  assert.ok(animNames.includes('Walk'), `Missing Walk clip, found ${JSON.stringify(animNames)}`);
-  assert.ok(animNames.includes('Gun_Hold_Idle'), `Missing Gun_Hold_Idle clip, found ${JSON.stringify(animNames)}`);
-  assert.ok(animNames.includes('Tactical_Slide'), `Missing Tactical_Slide clip, found ${JSON.stringify(animNames)}`);
+  for (const skin of SECRET_SKIN_REGISTRY) {
+    const glbBuf = fs.readFileSync(path.join(repoRoot, 'public', skin.modelRelPath));
+    const jsonLen = glbBuf.readUInt32LE(12);
+    const gltfJson = JSON.parse(glbBuf.subarray(20, 20 + jsonLen).toString('utf8')) as {
+      animations?: Array<{ name?: string; channels?: Array<{ target?: { path?: string } }> }>;
+      meshes?: Array<{ extras?: { targetNames?: string[] } }>;
+    };
 
-  for (const anim of gltfJson.animations || []) {
-    const hasWeightTrack = (anim.channels || []).some((ch) => ch.target?.path === 'weights');
-    assert.equal(hasWeightTrack, true, `Clip ${anim.name} must animate morph target weights`);
+    const animNames = (gltfJson.animations || []).map((a) => a.name || '');
+    const dummyClips = animNames.map((name) => new THREE.AnimationClip(name, 2.0, []));
+    const resolved = resolveEmbeddedCharacterClips(dummyClips);
+
+    if (expectedAnimatedSkins.has(skin.id)) {
+      for (const reqClip of ['Walk', 'Gun_Hold_Idle', 'Tactical_Slide', 'Jump', 'Weapon_Swap']) {
+        assert.ok(
+          animNames.includes(reqClip),
+          `Skin "${skin.id}" missing "${reqClip}" clip, found ${JSON.stringify(animNames)}`
+        );
+      }
+      assert.equal(resolved.idleClip?.name, 'Gun_Hold_Idle');
+      assert.equal(resolved.walkClip?.name, 'Walk');
+      assert.equal(resolved.slideClip?.name, 'Tactical_Slide');
+      assert.equal(resolved.jumpClip?.name, 'Jump');
+      assert.equal(resolved.weaponSwapClip?.name, 'Weapon_Swap');
+    } else {
+      // Static fallback model (e.g. secret_nami.glb) safely resolves null clips without throwing
+      assert.equal(resolved.idleClip, null);
+      assert.equal(resolved.walkClip, null);
+    }
+
+    if (expectedMorphSkins.has(skin.id)) {
+      const allTargetNames = new Set<string>();
+      for (const m of gltfJson.meshes || []) {
+        for (const t of m.extras?.targetNames || []) allTargetNames.add(t);
+      }
+      for (const expected of ['UpperSoft_L', 'UpperSoft_R', 'LowerSoft_L', 'LowerSoft_R']) {
+        assert.ok(allTargetNames.has(expected), `Skin "${skin.id}" missing morph target ${expected}`);
+      }
+      for (const anim of gltfJson.animations || []) {
+        const hasWeightTrack = (anim.channels || []).some((ch) => ch.target?.path === 'weights');
+        assert.equal(
+          hasWeightTrack,
+          true,
+          `Skin "${skin.id}" clip ${anim.name} must animate morph target weights`
+        );
+      }
+    }
   }
 
-  const allTargetNames = new Set<string>();
-  for (const m of gltfJson.meshes || []) {
-    for (const t of m.extras?.targetNames || []) allTargetNames.add(t);
-  }
-  for (const expected of ['UpperSoft_L', 'UpperSoft_R', 'LowerSoft_L', 'LowerSoft_R']) {
-    assert.ok(allTargetNames.has(expected), `Missing morph target ${expected}`);
-  }
-
-  // 2. Verify resolveEmbeddedCharacterClips matches all 3 clips case-insensitively
-  const dummyClips = animNames.map((name) => new THREE.AnimationClip(name, 3.0, []));
-  const resolved = resolveEmbeddedCharacterClips(dummyClips);
-  assert.equal(resolved.idleClip?.name, 'Gun_Hold_Idle');
-  assert.equal(resolved.walkClip?.name, 'Walk');
-  assert.equal(resolved.slideClip?.name, 'Tactical_Slide');
+  // 2. Verify resolveEmbeddedCharacterClips safe fallback when Jump / Weapon_Swap are missing
+  const partialResolved = resolveEmbeddedCharacterClips([
+    new THREE.AnimationClip('Walk', 2.0, []),
+    new THREE.AnimationClip('Gun_Hold_Idle', 2.0, []),
+  ]);
+  assert.equal(partialResolved.idleClip?.name, 'Gun_Hold_Idle');
+  assert.equal(partialResolved.walkClip?.name, 'Walk');
+  assert.equal(partialResolved.slideClip, null);
+  assert.equal(partialResolved.jumpClip, null);
+  assert.equal(partialResolved.weaponSwapClip, null);
 
   // 3. Verify optimizeSkinnedCharacterTemplate NEVER merges morph-target SkinnedMesh (Object_35)
   // while still merging non-morph siblings sharing the same material

@@ -889,12 +889,20 @@ const LoadoutTab: React.FC = React.memo(() => {
               secretCharacterUnlocked={Boolean(state.cosmeticsState.secretCharacterUnlocked)}
               secretCharacterEquipped={Boolean(state.cosmeticsState.secretCharacterEquipped)}
               secretEnemySkinEnabled={Boolean(state.cosmeticsState.secretEnemySkinEnabled)}
+              activeSecretSkinId={state.cosmeticsState.activeSecretSkinId}
+              secretEnemySkinMode={state.cosmeticsState.secretEnemySkinMode}
               onUnlockSecretCharacter={() => dispatch({ type: 'UNLOCK_SECRET_CHARACTER' })}
               onSetSecretCharacterEquipped={(equipped) =>
                 dispatch({ type: 'SET_SECRET_CHARACTER_EQUIPPED', equipped })
               }
               onSetSecretEnemySkinEnabled={(enabled) =>
                 dispatch({ type: 'SET_SECRET_CHARACTER_ENEMY_SKIN', enabled })
+              }
+              onSetActiveSecretSkin={(skinId) =>
+                dispatch({ type: 'SET_ACTIVE_SECRET_SKIN', skinId })
+              }
+              onSetSecretEnemySkinMode={(mode) =>
+                dispatch({ type: 'SET_SECRET_ENEMY_SKIN_MODE', mode })
               }
               onUnlockReward={(rewardId) => dispatch({ type: 'UNLOCK_REDEEM_REWARD', rewardId })}
               onEquipReward={(rewardId) => dispatch({ type: 'EQUIP_REDEEM_REWARD', rewardId })}

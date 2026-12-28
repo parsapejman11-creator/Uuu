@@ -96,6 +96,75 @@ export interface EquippedCosmetics {
   kill_icon: string | null;
 }
 
+export type SecretSkinId = 'hinata' | 'gwen' | 'nami' | 'tashigi' | 'hancock';
+export type SecretPlayerSkinChoice = 'default' | SecretSkinId;
+export type SecretEnemySkinMode = 'off' | 'equipped' | 'random' | SecretSkinId;
+
+export interface SecretSkinConfig {
+  readonly id: SecretSkinId;
+  readonly labelFa: string;
+  readonly modelRelPath: string;
+  /** Unified test redeem group ('1111') — modular so each skin can receive its own code later */
+  readonly redeemCodeGroup: string;
+  /** Optional future per-skin redeem code identifier */
+  readonly individualRedeemCodeId?: string;
+  /** Optional yaw offset (radians) if a model's forward differs from +Z */
+  readonly facingYawOffset: number;
+}
+
+export const DEFAULT_SECRET_SKIN_ID: SecretSkinId = 'hinata';
+
+export const SECRET_SKIN_REGISTRY: readonly SecretSkinConfig[] = [
+  {
+    id: 'hinata',
+    labelFa: 'هیناتا',
+    modelRelPath: 'models/secret_hinata.glb',
+    redeemCodeGroup: '1111',
+    facingYawOffset: 0,
+  },
+  {
+    id: 'gwen',
+    labelFa: 'گوئن',
+    modelRelPath: 'models/secret_gwen.glb',
+    redeemCodeGroup: '1111',
+    facingYawOffset: 0,
+  },
+  {
+    id: 'nami',
+    labelFa: 'نامی',
+    modelRelPath: 'models/secret_nami.glb',
+    redeemCodeGroup: '1111',
+    facingYawOffset: 0,
+  },
+  {
+    id: 'tashigi',
+    labelFa: 'تاشیگی',
+    modelRelPath: 'models/secret_tashigi.glb',
+    redeemCodeGroup: '1111',
+    facingYawOffset: 0,
+  },
+  {
+    id: 'hancock',
+    labelFa: 'بانو هنکوک',
+    modelRelPath: 'models/secret_hancock.glb',
+    redeemCodeGroup: '1111',
+    facingYawOffset: 0,
+  },
+];
+
+export const SECRET_SKIN_IDS: readonly SecretSkinId[] = SECRET_SKIN_REGISTRY.map((s) => s.id);
+export const SECRET_SKIN_BY_ID: ReadonlyMap<SecretSkinId, SecretSkinConfig> = new Map(
+  SECRET_SKIN_REGISTRY.map((s) => [s.id, s])
+);
+
+export function isValidSecretSkinId(value: unknown): value is SecretSkinId {
+  return typeof value === 'string' && SECRET_SKIN_BY_ID.has(value as SecretSkinId);
+}
+
+export function isValidSecretEnemySkinMode(value: unknown): value is SecretEnemySkinMode {
+  return value === 'off' || value === 'equipped' || value === 'random' || isValidSecretSkinId(value);
+}
+
 export interface CosmeticsState {
   version: number;
   spins: number;
@@ -115,10 +184,16 @@ export interface CosmeticsState {
   equipped: EquippedCosmetics;
   /** Secret redeem-only character unlock state (never in spins, never synced online) */
   secretCharacterUnlocked?: boolean;
-  /** Secret redeem-only character equip state for Main Menu & Offline/Practice only */
+  /** Legacy/compat equip flag (mirrors activeSecretSkinId !== 'default') */
   secretCharacterEquipped?: boolean;
-  /** Optional offline-only enemy/bot skin replacement (strictly hidden & false until code 1111 unlocked) */
+  /** Legacy/compat offline enemy skin flag (mirrors secretEnemySkinMode !== 'off') */
   secretEnemySkinEnabled?: boolean;
+  /** Modular unlocked secret skin IDs (unlocked together via test code 1111; ready for per-skin codes) */
+  unlockedSecretSkins?: SecretSkinId[];
+  /** Currently selected player skin ('default' = Default Soldier, or any unlocked SecretSkinId) */
+  activeSecretSkinId?: SecretPlayerSkinChoice;
+  /** Offline-only enemy skin selector ('off' | 'equipped' | 'random' | specific SecretSkinId) */
+  secretEnemySkinMode?: SecretEnemySkinMode;
 }
 
 export interface SpinOutcome {
@@ -1695,21 +1770,124 @@ export function unlockCosmeticItem(
   };
 }
 
+export function getUnlockedSecretSkins(state: CosmeticsState | null | undefined): SecretSkinId[] {
+  if (!state || state.secretCharacterUnlocked !== true) return [];
+  if (Array.isArray(state.unlockedSecretSkins) && state.unlockedSecretSkins.length > 0) {
+    return state.unlockedSecretSkins.filter(isValidSecretSkinId);
+  }
+  return [...SECRET_SKIN_IDS];
+}
+
+export function getActiveSecretSkinChoice(
+  state: CosmeticsState | null | undefined
+): SecretPlayerSkinChoice {
+  if (!state || state.secretCharacterUnlocked !== true) return 'default';
+  const unlocked = new Set(getUnlockedSecretSkins(state));
+  if (isValidSecretSkinId(state.activeSecretSkinId) && unlocked.has(state.activeSecretSkinId)) {
+    return state.activeSecretSkinId;
+  }
+  if (state.activeSecretSkinId === 'default') return 'default';
+  if (state.secretCharacterEquipped === true && unlocked.has(DEFAULT_SECRET_SKIN_ID)) {
+    return DEFAULT_SECRET_SKIN_ID;
+  }
+  return 'default';
+}
+
+export function getSecretEnemySkinMode(
+  state: CosmeticsState | null | undefined
+): SecretEnemySkinMode {
+  if (!state || state.secretCharacterUnlocked !== true) return 'off';
+  const unlocked = new Set(getUnlockedSecretSkins(state));
+  const mode = state.secretEnemySkinMode;
+  if (mode === 'off' || mode === 'equipped' || mode === 'random') return mode;
+  if (isValidSecretSkinId(mode) && unlocked.has(mode)) return mode;
+  if (state.secretEnemySkinEnabled === true) return 'equipped';
+  return 'off';
+}
+
+export function resolveEffectiveOfflineEnemySkin(
+  state: CosmeticsState | null | undefined,
+  randomUnit?: number
+): SecretSkinId | null {
+  if (!state || state.secretCharacterUnlocked !== true) return null;
+  const mode = getSecretEnemySkinMode(state);
+  if (mode === 'off') return null;
+  const unlocked = getUnlockedSecretSkins(state);
+  if (unlocked.length === 0) return null;
+  if (mode === 'equipped') {
+    const active = getActiveSecretSkinChoice(state);
+    if (active !== 'default') return active;
+    return unlocked.includes(DEFAULT_SECRET_SKIN_ID) ? DEFAULT_SECRET_SKIN_ID : unlocked[0];
+  }
+  if (mode === 'random') {
+    const u =
+      typeof randomUnit === 'number' && Number.isFinite(randomUnit)
+        ? Math.max(0, Math.min(0.999999, randomUnit))
+        : Math.random();
+    const idx = Math.min(unlocked.length - 1, Math.floor(u * unlocked.length));
+    return unlocked[idx];
+  }
+  return unlocked.includes(mode) ? mode : unlocked[0];
+}
+
 export function unlockSecretCharacter(
-  state: CosmeticsState
+  state: CosmeticsState,
+  skinIds: readonly SecretSkinId[] = SECRET_SKIN_IDS
 ): { state: CosmeticsState; alreadyOwned: boolean; unlocked: boolean } {
   const safeState =
     state && Array.isArray(state.ownedIds) ? state : validateCosmeticsState(state);
-  if (safeState.secretCharacterUnlocked === true) {
+  const validTargets = skinIds.filter(isValidSecretSkinId);
+  const existingUnlocked = getUnlockedSecretSkins(safeState);
+  const existingSet = new Set<SecretSkinId>(existingUnlocked);
+  const allAlreadyOwned =
+    safeState.secretCharacterUnlocked === true &&
+    validTargets.every((id) => existingSet.has(id));
+  if (allAlreadyOwned) {
     return { state: safeState, alreadyOwned: true, unlocked: false };
   }
+  for (let i = 0; i < validTargets.length; i++) {
+    existingSet.add(validTargets[i]);
+  }
+  const mergedUnlocked = SECRET_SKIN_IDS.filter((id) => existingSet.has(id));
+  const activeChoice = getActiveSecretSkinChoice(safeState);
+  const enemyMode = getSecretEnemySkinMode(safeState);
   return {
     state: {
       ...safeState,
       secretCharacterUnlocked: true,
+      unlockedSecretSkins: mergedUnlocked,
+      activeSecretSkinId: activeChoice,
+      secretCharacterEquipped: activeChoice !== 'default',
+      secretEnemySkinMode: enemyMode,
+      secretEnemySkinEnabled: enemyMode !== 'off',
     },
     alreadyOwned: false,
     unlocked: true,
+  };
+}
+
+export function setActiveSecretSkin(
+  state: CosmeticsState,
+  skinChoice: SecretPlayerSkinChoice
+): CosmeticsState {
+  const safeState =
+    state && Array.isArray(state.ownedIds) ? state : validateCosmeticsState(state);
+  if (safeState.secretCharacterUnlocked !== true) {
+    return safeState;
+  }
+  const unlocked = getUnlockedSecretSkins(safeState);
+  const nextChoice: SecretPlayerSkinChoice =
+    skinChoice === 'default'
+      ? 'default'
+      : isValidSecretSkinId(skinChoice) && unlocked.includes(skinChoice)
+        ? skinChoice
+        : getActiveSecretSkinChoice(safeState);
+  return {
+    ...safeState,
+    secretCharacterUnlocked: true,
+    unlockedSecretSkins: unlocked,
+    activeSecretSkinId: nextChoice,
+    secretCharacterEquipped: nextChoice !== 'default',
   };
 }
 
@@ -1719,16 +1897,39 @@ export function setSecretCharacterEquipped(
 ): CosmeticsState {
   const safeState =
     state && Array.isArray(state.ownedIds) ? state : validateCosmeticsState(state);
-  if (equipped && safeState.secretCharacterUnlocked !== true) {
+  if (safeState.secretCharacterUnlocked !== true) {
     return safeState;
   }
-  if (!safeState.secretCharacterUnlocked) {
+  if (!equipped) {
+    return setActiveSecretSkin(safeState, 'default');
+  }
+  const cur = getActiveSecretSkinChoice(safeState);
+  const target: SecretSkinId = cur !== 'default' ? cur : DEFAULT_SECRET_SKIN_ID;
+  return setActiveSecretSkin(safeState, target);
+}
+
+export function setSecretEnemySkinMode(
+  state: CosmeticsState,
+  mode: SecretEnemySkinMode
+): CosmeticsState {
+  const safeState =
+    state && Array.isArray(state.ownedIds) ? state : validateCosmeticsState(state);
+  if (safeState.secretCharacterUnlocked !== true) {
     return safeState;
+  }
+  const unlocked = getUnlockedSecretSkins(safeState);
+  let nextMode: SecretEnemySkinMode = 'off';
+  if (mode === 'off' || mode === 'equipped' || mode === 'random') {
+    nextMode = mode;
+  } else if (isValidSecretSkinId(mode) && unlocked.includes(mode)) {
+    nextMode = mode;
   }
   return {
     ...safeState,
     secretCharacterUnlocked: true,
-    secretCharacterEquipped: Boolean(equipped),
+    unlockedSecretSkins: unlocked,
+    secretEnemySkinMode: nextMode,
+    secretEnemySkinEnabled: nextMode !== 'off',
   };
 }
 
@@ -1741,16 +1942,17 @@ export function setSecretEnemySkinEnabled(
   if (safeState.secretCharacterUnlocked !== true) {
     return safeState;
   }
-  return {
-    ...safeState,
-    secretCharacterUnlocked: true,
-    secretEnemySkinEnabled: Boolean(enabled),
-  };
+  if (!enabled) {
+    return setSecretEnemySkinMode(safeState, 'off');
+  }
+  const cur = getSecretEnemySkinMode(safeState);
+  return setSecretEnemySkinMode(safeState, cur !== 'off' ? cur : 'equipped');
 }
 
 /**
  * Strict validator for persisted CosmeticsState.
- * Drops unknown IDs, migrates legacy `owned` field if present, enforces category ownership, clamps numeric bounds.
+ * Drops unknown IDs, migrates legacy `owned` & legacy `secret_char_1111` fields if present,
+ * enforces category ownership, and clamps numeric bounds.
  */
 export function validateCosmeticsState(
   raw: unknown,
@@ -1819,8 +2021,52 @@ export function validateCosmeticsState(
   }
 
   const secretUnlocked = obj.secretCharacterUnlocked === true;
-  const secretEquipped = secretUnlocked && obj.secretCharacterEquipped === true;
-  const secretEnemySkin = secretUnlocked && obj.secretEnemySkinEnabled === true;
+  let unlockedSecretSkins: SecretSkinId[] = [];
+  let activeSecretSkinId: SecretPlayerSkinChoice = 'default';
+  let secretEnemySkinMode: SecretEnemySkinMode = 'off';
+
+  if (secretUnlocked) {
+    const rawUnlocked = Array.isArray(obj.unlockedSecretSkins)
+      ? obj.unlockedSecretSkins.filter(isValidSecretSkinId)
+      : [];
+    // Seamless migration: legacy users who unlocked code 1111 get all 5 skins in the test group
+    const unlockedSet = new Set<SecretSkinId>(
+      rawUnlocked.length > 0 ? rawUnlocked : SECRET_SKIN_IDS
+    );
+    unlockedSecretSkins = SECRET_SKIN_IDS.filter((id) => unlockedSet.has(id));
+
+    if (
+      isValidSecretSkinId(obj.activeSecretSkinId) &&
+      unlockedSet.has(obj.activeSecretSkinId)
+    ) {
+      activeSecretSkinId = obj.activeSecretSkinId;
+    } else if (obj.activeSecretSkinId === 'default') {
+      activeSecretSkinId = 'default';
+    } else if (
+      obj.activeSecretSkinId === SECRET_CHARACTER_ID ||
+      obj.secretCharacterEquipped === true
+    ) {
+      // Seamless migration from legacy `secret_char_1111` / `secretCharacterEquipped: true` -> 'hinata'
+      activeSecretSkinId = unlockedSet.has(DEFAULT_SECRET_SKIN_ID)
+        ? DEFAULT_SECRET_SKIN_ID
+        : unlockedSecretSkins[0] ?? 'default';
+    }
+
+    if (
+      obj.secretEnemySkinMode === 'off' ||
+      obj.secretEnemySkinMode === 'equipped' ||
+      obj.secretEnemySkinMode === 'random'
+    ) {
+      secretEnemySkinMode = obj.secretEnemySkinMode;
+    } else if (
+      isValidSecretSkinId(obj.secretEnemySkinMode) &&
+      unlockedSet.has(obj.secretEnemySkinMode)
+    ) {
+      secretEnemySkinMode = obj.secretEnemySkinMode;
+    } else if (obj.secretEnemySkinEnabled === true) {
+      secretEnemySkinMode = 'equipped';
+    }
+  }
 
   return {
     version: COSMETICS_STATE_VERSION,
@@ -1838,8 +2084,11 @@ export function validateCosmeticsState(
     ...(secretUnlocked
       ? {
           secretCharacterUnlocked: true,
-          secretCharacterEquipped: secretEquipped,
-          secretEnemySkinEnabled: secretEnemySkin,
+          unlockedSecretSkins,
+          activeSecretSkinId,
+          secretCharacterEquipped: activeSecretSkinId !== 'default',
+          secretEnemySkinMode,
+          secretEnemySkinEnabled: secretEnemySkinMode !== 'off',
         }
       : {}),
   };

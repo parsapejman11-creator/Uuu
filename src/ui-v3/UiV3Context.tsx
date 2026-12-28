@@ -208,6 +208,8 @@ export type UiV3Action =
   | { type: 'UNLOCK_SECRET_CHARACTER' }
   | { type: 'SET_SECRET_CHARACTER_EQUIPPED'; equipped: boolean }
   | { type: 'SET_SECRET_CHARACTER_ENEMY_SKIN'; enabled: boolean }
+  | { type: 'SET_ACTIVE_SECRET_SKIN'; skinId: import('../game/cosmetics').SecretPlayerSkinChoice }
+  | { type: 'SET_SECRET_ENEMY_SKIN_MODE'; mode: import('../game/cosmetics').SecretEnemySkinMode }
   | { type: 'CLAIM_DAILY_MISSION'; missionId: DailyMissionId }
   | { type: 'CLAIM_CHRISTMAS_EVENT_MISSION'; missionId: ChristmasEventMissionId }
   | { type: 'CLAIM_CHRISTMAS_GRAND_REWARD'; adminPreview?: boolean }

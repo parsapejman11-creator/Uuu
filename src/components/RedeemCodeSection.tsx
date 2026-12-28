@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import {
   COSMETIC_ITEM_BY_ID,
   CosmeticsState,
+  DEFAULT_SECRET_SKIN_ID,
   LEGENDARY_AK47_ID,
   LEGENDARY_KATANA_ID,
   LEGENDARY_RPG_ID,
@@ -10,7 +11,11 @@ import {
   MYTHIC_M249_ID,
   MYTHIC_SHOTGUN_ID,
   SECRET_CHARACTER_LABEL_FA,
+  getActiveSecretSkinChoice,
+  getSecretEnemySkinMode,
   loadCosmeticsState,
+  type SecretEnemySkinMode,
+  type SecretPlayerSkinChoice,
 } from '../game/cosmetics';
 import {
   ALLOWED_REDEEM_REWARD_IDS,
@@ -24,6 +29,7 @@ import {
   saveRedeemLockoutState,
   verifyRedeemCodeServer,
 } from '../game/redeem';
+import { SecretSkinsPanel } from './SecretSkinsPanel';
 
 const InfernoPreview3D = lazy(() =>
   import('./InfernoPreview3D').then((m) => ({ default: m.InfernoPreview3D }))
@@ -49,10 +55,6 @@ const NovaDragonRpgPreview3D = lazy(() =>
   import('./NovaDragonRpgPreview3D').then((m) => ({ default: m.NovaDragonRpgPreview3D }))
 );
 
-const SecretCharacterPreview3D = lazy(() =>
-  import('./SecretCharacterPreview3D').then((m) => ({ default: m.SecretCharacterPreview3D }))
-);
-
 export const SECRET_CHARACTER_ACTION_EVENT = 'bodycam:secret-character-action';
 
 interface RedeemCodeSectionProps {
@@ -62,9 +64,13 @@ interface RedeemCodeSectionProps {
   secretCharacterUnlocked?: boolean;
   secretCharacterEquipped?: boolean;
   secretEnemySkinEnabled?: boolean;
+  activeSecretSkinId?: SecretPlayerSkinChoice;
+  secretEnemySkinMode?: SecretEnemySkinMode;
   onUnlockSecretCharacter?: () => void;
   onSetSecretCharacterEquipped?: (equipped: boolean) => void;
   onSetSecretEnemySkinEnabled?: (enabled: boolean) => void;
+  onSetActiveSecretSkin?: (skinId: SecretPlayerSkinChoice) => void;
+  onSetSecretEnemySkinMode?: (mode: SecretEnemySkinMode) => void;
   onUnlockReward: (rewardId: RedeemRewardId) => void;
   onEquipReward: (rewardId: RedeemRewardId) => void;
   onPlayRevealSound: (rarity?: 'legendary' | 'mythic') => void;
@@ -100,9 +106,13 @@ export const RedeemCodeSection: React.FC<RedeemCodeSectionProps> = ({
   secretCharacterUnlocked,
   secretCharacterEquipped,
   secretEnemySkinEnabled,
+  activeSecretSkinId,
+  secretEnemySkinMode,
   onUnlockSecretCharacter,
   onSetSecretCharacterEquipped,
   onSetSecretEnemySkinEnabled,
+  onSetActiveSecretSkin,
+  onSetSecretEnemySkinMode,
   onUnlockReward,
   onEquipReward,
   onPlayRevealSound,
@@ -139,25 +149,43 @@ export const RedeemCodeSection: React.FC<RedeemCodeSectionProps> = ({
   const [showSecretCharReveal, setShowSecretCharReveal] = useState(false);
   const [localSecretState, setLocalSecretState] = useState<{
     unlocked: boolean;
-    equipped: boolean;
-    enemySkin: boolean;
+    activeSkinId: SecretPlayerSkinChoice;
+    enemySkinMode: SecretEnemySkinMode;
   }>(() => {
     const saved = loadCosmeticsState();
     return {
       unlocked: saved.secretCharacterUnlocked === true,
-      equipped: saved.secretCharacterUnlocked === true && saved.secretCharacterEquipped === true,
-      enemySkin: saved.secretCharacterUnlocked === true && saved.secretEnemySkinEnabled === true,
+      activeSkinId: getActiveSecretSkinChoice(saved),
+      enemySkinMode: getSecretEnemySkinMode(saved),
     };
   });
   const mountedRef = useRef(true);
 
   const isSecretUnlocked =
     secretCharacterUnlocked !== undefined ? secretCharacterUnlocked : localSecretState.unlocked;
-  const isSecretEquipped =
-    secretCharacterEquipped !== undefined ? secretCharacterEquipped : localSecretState.equipped;
-  const isSecretEnemySkin =
-    isSecretUnlocked &&
-    (secretEnemySkinEnabled !== undefined ? secretEnemySkinEnabled : localSecretState.enemySkin);
+  const resolvedActiveSkinId: SecretPlayerSkinChoice = !isSecretUnlocked
+    ? 'default'
+    : activeSecretSkinId !== undefined
+      ? activeSecretSkinId
+      : secretCharacterEquipped !== undefined
+        ? secretCharacterEquipped
+          ? localSecretState.activeSkinId !== 'default'
+            ? localSecretState.activeSkinId
+            : DEFAULT_SECRET_SKIN_ID
+          : 'default'
+        : localSecretState.activeSkinId;
+  const isSecretEquipped = resolvedActiveSkinId !== 'default';
+  const resolvedEnemySkinMode: SecretEnemySkinMode = !isSecretUnlocked
+    ? 'off'
+    : secretEnemySkinMode !== undefined
+      ? secretEnemySkinMode
+      : secretEnemySkinEnabled !== undefined
+        ? secretEnemySkinEnabled
+          ? localSecretState.enemySkinMode !== 'off'
+            ? localSecretState.enemySkinMode
+            : 'equipped'
+          : 'off'
+        : localSecretState.enemySkinMode;
 
   const triggerUnlockSecretCharacter = () => {
     setLocalSecretState((prev) => ({ ...prev, unlocked: true }));
@@ -168,29 +196,33 @@ export const RedeemCodeSection: React.FC<RedeemCodeSectionProps> = ({
     }
   };
 
-  const triggerSetSecretCharacterEquipped = (nextEquipped: boolean) => {
-    setLocalSecretState((prev) => ({ ...prev, unlocked: true, equipped: nextEquipped }));
-    if (onSetSecretCharacterEquipped) {
-      onSetSecretCharacterEquipped(nextEquipped);
+  const triggerSetActiveSecretSkin = (skinId: SecretPlayerSkinChoice) => {
+    setLocalSecretState((prev) => ({ ...prev, unlocked: true, activeSkinId: skinId }));
+    if (onSetActiveSecretSkin) {
+      onSetActiveSecretSkin(skinId);
     } else if (typeof window !== 'undefined') {
       window.dispatchEvent(
         new CustomEvent(SECRET_CHARACTER_ACTION_EVENT, {
-          detail: { type: 'equip', equipped: nextEquipped },
+          detail: { type: 'select_skin', skinId },
         })
       );
+    } else if (onSetSecretCharacterEquipped) {
+      onSetSecretCharacterEquipped(skinId !== 'default');
     }
   };
 
-  const triggerSetSecretEnemySkinEnabled = (nextEnabled: boolean) => {
-    setLocalSecretState((prev) => ({ ...prev, unlocked: true, enemySkin: nextEnabled }));
-    if (onSetSecretEnemySkinEnabled) {
-      onSetSecretEnemySkinEnabled(nextEnabled);
+  const triggerSetSecretEnemySkinMode = (mode: SecretEnemySkinMode) => {
+    setLocalSecretState((prev) => ({ ...prev, unlocked: true, enemySkinMode: mode }));
+    if (onSetSecretEnemySkinMode) {
+      onSetSecretEnemySkinMode(mode);
     } else if (typeof window !== 'undefined') {
       window.dispatchEvent(
         new CustomEvent(SECRET_CHARACTER_ACTION_EVENT, {
-          detail: { type: 'enemy_skin', enabled: nextEnabled },
+          detail: { type: 'enemy_skin_mode', mode },
         })
       );
+    } else if (onSetSecretEnemySkinEnabled) {
+      onSetSecretEnemySkinEnabled(mode !== 'off');
     }
   };
 
@@ -408,23 +440,26 @@ export const RedeemCodeSection: React.FC<RedeemCodeSectionProps> = ({
                 ? 'rgba(13, 148, 136, 0.14)'
                 : 'rgba(15, 23, 42, 0.55)',
               display: 'flex',
-              flexWrap: 'wrap',
-              alignItems: 'center',
-              justifyContent: 'space-between',
+              flexDirection: 'column',
               gap: '8px',
             }}
           >
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
-              <span style={{ fontSize: '12px', fontWeight: 700, color: '#f1f5f9' }}>
-                {SECRET_CHARACTER_LABEL_FA}
-              </span>
-              <span style={{ fontSize: '10px', color: '#94a3b8' }}>
-                {isSecretEquipped
-                  ? 'فعال برای منوی اصلی و حالت آفلاین/تمرین'
-                  : 'کاراکتر پیش‌فرض فعال است (فقط منو و آفلاین/تمرین)'}
-              </span>
-            </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '8px',
+              }}
+            >
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                <span style={{ fontSize: '12px', fontWeight: 700, color: '#f1f5f9' }}>
+                  {SECRET_CHARACTER_LABEL_FA} (۵ اسکین)
+                </span>
+                <span style={{ fontSize: '10px', color: '#94a3b8' }}>
+                  فقط برای منوی اصلی و حالت آفلاین/تمرین
+                </span>
+              </div>
               <button
                 type="button"
                 data-testid="btn-secret-char-preview"
@@ -432,79 +467,27 @@ export const RedeemCodeSection: React.FC<RedeemCodeSectionProps> = ({
                 style={{
                   padding: '5px 10px',
                   borderRadius: '8px',
-                  border: '1px solid rgba(148, 163, 184, 0.35)',
-                  background: 'rgba(30, 41, 59, 0.85)',
-                  color: '#e2e8f0',
-                  fontSize: '11px',
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                }}
-              >
-                پیش‌نمایش
-              </button>
-              <button
-                type="button"
-                data-testid="btn-secret-char-toggle-equip"
-                onClick={() => triggerSetSecretCharacterEquipped(!isSecretEquipped)}
-                style={{
-                  padding: '5px 11px',
-                  borderRadius: '8px',
-                  border: isSecretEquipped
-                    ? '1px solid rgba(248, 113, 113, 0.45)'
-                    : '1px solid rgba(45, 212, 191, 0.55)',
-                  background: isSecretEquipped
-                    ? 'rgba(127, 29, 29, 0.55)'
-                    : 'rgba(15, 118, 110, 0.85)',
-                  color: '#f8fafc',
+                  border: '1px solid rgba(45, 212, 191, 0.45)',
+                  background: 'rgba(15, 118, 110, 0.45)',
+                  color: '#ecfeff',
                   fontSize: '11px',
                   fontWeight: 700,
                   cursor: 'pointer',
                 }}
               >
-                {isSecretEquipped ? 'بازگشت به پیش‌فرض' : 'انتخاب کاراکتر'}
+                پیش‌نمایش سه‌بعدی
               </button>
             </div>
-            <button
-              type="button"
-              data-testid="btn-secret-char-enemy-skin-toggle"
-              aria-pressed={isSecretEnemySkin}
-              onClick={() => triggerSetSecretEnemySkinEnabled(!isSecretEnemySkin)}
-              style={{
-                width: '100%',
-                marginTop: '4px',
-                padding: '7px 10px',
-                borderRadius: '8px',
-                border: isSecretEnemySkin
-                  ? '1px solid rgba(45, 212, 191, 0.65)'
-                  : '1px solid rgba(148, 163, 184, 0.25)',
-                background: isSecretEnemySkin
-                  ? 'rgba(13, 148, 136, 0.2)'
-                  : 'rgba(15, 23, 42, 0.65)',
-                color: '#f1f5f9',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: '8px',
-                fontSize: '11px',
-                fontWeight: 600,
-                cursor: 'pointer',
-              }}
-            >
-              <span>اعمال اسکین مخفی روی دشمنان (حالت آفلاین)</span>
-              <span
-                dir="ltr"
-                style={{
-                  padding: '2px 7px',
-                  borderRadius: '999px',
-                  fontSize: '10px',
-                  fontWeight: 800,
-                  background: isSecretEnemySkin ? '#14b8a6' : 'rgba(148, 163, 184, 0.22)',
-                  color: isSecretEnemySkin ? '#042f2e' : '#cbd5e1',
-                }}
-              >
-                {isSecretEnemySkin ? 'ON' : 'OFF'}
-              </span>
-            </button>
+            <SecretSkinsPanel
+              activeSkinId={resolvedActiveSkinId}
+              enemySkinMode={resolvedEnemySkinMode}
+              reducedMotion={reducedMotion}
+              compact
+              showPreview3D={false}
+              testIdPrefix="redeem-secret-skins"
+              onSelectPlayerSkin={triggerSetActiveSecretSkin}
+              onSelectEnemySkinMode={triggerSetSecretEnemySkinMode}
+            />
           </div>
         )}
       </section>
@@ -530,73 +513,23 @@ export const RedeemCodeSection: React.FC<RedeemCodeSectionProps> = ({
               style={{ maxHeight: '92dvh', overflowY: 'auto', padding: '14px 16px' }}
             >
               <div className="redeem-reveal-kicker is-void" dir="ltr">
-                ◈ SECRET CHARACTER ◈
+                ◈ SECRET CHARACTERS (5 SKINS) ◈
               </div>
               <h3 className="redeem-reveal-title">{SECRET_CHARACTER_LABEL_FA}</h3>
-              <div className="redeem-reveal-sub">
+              <div className="redeem-reveal-sub" style={{ marginBottom: '8px' }}>
                 فقط برای نمایش منوی اصلی و حالت آفلاین / تمرین
               </div>
-              <div className="redeem-reveal-3d-wrap">
-                <Suspense
-                  fallback={
-                    <div className="redeem-3d-loading">در حال بارگذاری نمایش سه‌بعدی...</div>
-                  }
-                >
-                  <SecretCharacterPreview3D compact reducedMotion={reducedMotion} />
-                </Suspense>
-              </div>
-              <button
-                type="button"
-                data-testid="btn-secret-char-modal-enemy-skin-toggle"
-                aria-pressed={isSecretEnemySkin}
-                onClick={() => triggerSetSecretEnemySkinEnabled(!isSecretEnemySkin)}
-                style={{
-                  width: '100%',
-                  marginTop: '10px',
-                  padding: '8px 12px',
-                  borderRadius: '10px',
-                  border: isSecretEnemySkin
-                    ? '1px solid rgba(45, 212, 191, 0.65)'
-                    : '1px solid rgba(148, 163, 184, 0.28)',
-                  background: isSecretEnemySkin
-                    ? 'rgba(13, 148, 136, 0.22)'
-                    : 'rgba(15, 23, 42, 0.62)',
-                  color: '#f1f5f9',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: '8px',
-                  fontSize: '12px',
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                }}
-              >
-                <span>اعمال اسکین مخفی روی دشمنان (حالت آفلاین)</span>
-                <span
-                  dir="ltr"
-                  style={{
-                    padding: '2px 8px',
-                    borderRadius: '999px',
-                    fontSize: '11px',
-                    fontWeight: 800,
-                    background: isSecretEnemySkin ? '#14b8a6' : 'rgba(148, 163, 184, 0.22)',
-                    color: isSecretEnemySkin ? '#042f2e' : '#cbd5e1',
-                  }}
-                >
-                  {isSecretEnemySkin ? 'ON' : 'OFF'}
-                </span>
-              </button>
+              <SecretSkinsPanel
+                activeSkinId={resolvedActiveSkinId}
+                enemySkinMode={resolvedEnemySkinMode}
+                reducedMotion={reducedMotion}
+                compact
+                showPreview3D
+                testIdPrefix="redeem-modal-secret-skins"
+                onSelectPlayerSkin={triggerSetActiveSecretSkin}
+                onSelectEnemySkinMode={triggerSetSecretEnemySkinMode}
+              />
               <div className="redeem-reveal-actions">
-                <button
-                  type="button"
-                  className="spin-equip-btn primary"
-                  data-testid="btn-secret-char-modal-equip"
-                  onClick={() => {
-                    triggerSetSecretCharacterEquipped(!isSecretEquipped);
-                  }}
-                >
-                  {isSecretEquipped ? 'بازگشت به پیش‌فرض' : 'انتخاب کاراکتر'}
-                </button>
                 <button
                   type="button"
                   className="spin-close-reveal-btn"

@@ -1,14 +1,18 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { MAP_LIST, WEAPON_CATALOG, type MapId, type WeaponId } from '../game/rules';
-import { SECRET_CHARACTER_LABEL_FA } from '../game/cosmetics';
+import {
+  SECRET_CHARACTER_LABEL_FA,
+  getActiveSecretSkinChoice,
+  getSecretEnemySkinMode,
+} from '../game/cosmetics';
 import { APP_CREATOR } from '../game/version';
 import { useUiV3 } from '../ui-v3/UiV3Context';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 import { ChristmasEventModal } from '../components/ChristmasEventModal';
 import type { ChristmasEventMissionId } from '../game/christmasEvent';
 
-const SecretCharacterPreview3D = lazy(() =>
-  import('../components/SecretCharacterPreview3D').then((m) => ({ default: m.SecretCharacterPreview3D }))
+const SecretSkinsPanel = lazy(() =>
+  import('../components/SecretSkinsPanel').then((m) => ({ default: m.SecretSkinsPanel }))
 );
 import {
   consumeSettingsV4InitialTab,
@@ -1432,85 +1436,35 @@ const MainMenuV4Content: React.FC = React.memo(() => {
             style={{ maxHeight: '92dvh', overflowY: 'auto', padding: '14px 16px' }}
           >
             <div className="redeem-reveal-kicker is-void" dir="ltr">
-              ◈ SECRET CHARACTER ◈
+              ◈ SECRET CHARACTERS (5 SKINS) ◈
             </div>
             <h3 className="redeem-reveal-title">{SECRET_CHARACTER_LABEL_FA}</h3>
-            <div className="redeem-reveal-sub">
+            <div className="redeem-reveal-sub" style={{ marginBottom: '8px' }}>
               فقط برای نمایش منوی اصلی و حالت آفلاین / تمرین
             </div>
-            <div className="redeem-reveal-3d-wrap">
-              <Suspense
-                fallback={
-                  <div className="redeem-3d-loading">در حال بارگذاری نمایش سه‌بعدی...</div>
-                }
-              >
-                <SecretCharacterPreview3D compact reducedMotion={state.reducedMotion} />
-              </Suspense>
-            </div>
-            <button
-              type="button"
-              data-testid="uiv4-secret-char-enemy-skin-toggle"
-              aria-pressed={Boolean(state.cosmeticsState.secretEnemySkinEnabled)}
-              onClick={() => {
-                dispatch({ type: 'FEEDBACK', kind: 'tap' });
-                dispatch({
-                  type: 'SET_SECRET_CHARACTER_ENEMY_SKIN',
-                  enabled: !state.cosmeticsState.secretEnemySkinEnabled,
-                });
-              }}
-              style={{
-                width: '100%',
-                marginTop: '10px',
-                padding: '9px 12px',
-                borderRadius: '10px',
-                border: state.cosmeticsState.secretEnemySkinEnabled
-                  ? '1px solid rgba(45, 212, 191, 0.65)'
-                  : '1px solid rgba(148, 163, 184, 0.28)',
-                background: state.cosmeticsState.secretEnemySkinEnabled
-                  ? 'rgba(13, 148, 136, 0.22)'
-                  : 'rgba(15, 23, 42, 0.62)',
-                color: '#f1f5f9',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: '8px',
-                fontSize: '12px',
-                fontWeight: 600,
-                cursor: 'pointer',
-              }}
+            <Suspense
+              fallback={
+                <div className="redeem-3d-loading">در حال بارگذاری نمایش سه‌بعدی...</div>
+              }
             >
-              <span>اعمال اسکین مخفی روی دشمنان (حالت آفلاین)</span>
-              <span
-                dir="ltr"
-                style={{
-                  padding: '2px 8px',
-                  borderRadius: '999px',
-                  fontSize: '11px',
-                  fontWeight: 800,
-                  background: state.cosmeticsState.secretEnemySkinEnabled
-                    ? '#14b8a6'
-                    : 'rgba(148, 163, 184, 0.22)',
-                  color: state.cosmeticsState.secretEnemySkinEnabled ? '#042f2e' : '#cbd5e1',
-                }}
-              >
-                {state.cosmeticsState.secretEnemySkinEnabled ? 'ON' : 'OFF'}
-              </span>
-            </button>
-            <div className="redeem-reveal-actions">
-              <button
-                type="button"
-                className="spin-equip-btn primary"
-                data-testid="uiv4-secret-char-toggle-equip"
-                onClick={() => {
+              <SecretSkinsPanel
+                activeSkinId={getActiveSecretSkinChoice(state.cosmeticsState)}
+                enemySkinMode={getSecretEnemySkinMode(state.cosmeticsState)}
+                reducedMotion={state.reducedMotion}
+                compact
+                showPreview3D
+                testIdPrefix="uiv4-secret-skins"
+                onSelectPlayerSkin={(skinId) => {
                   dispatch({ type: 'FEEDBACK', kind: 'confirm' });
-                  dispatch({
-                    type: 'SET_SECRET_CHARACTER_EQUIPPED',
-                    equipped: !isSecretCharEquipped,
-                  });
+                  dispatch({ type: 'SET_ACTIVE_SECRET_SKIN', skinId });
                 }}
-              >
-                {isSecretCharEquipped ? 'بازگشت به پیش‌فرض' : 'انتخاب کاراکتر'}
-              </button>
+                onSelectEnemySkinMode={(mode) => {
+                  dispatch({ type: 'FEEDBACK', kind: 'tap' });
+                  dispatch({ type: 'SET_SECRET_ENEMY_SKIN_MODE', mode });
+                }}
+              />
+            </Suspense>
+            <div className="redeem-reveal-actions">
               <button
                 type="button"
                 className="spin-close-reveal-btn"
