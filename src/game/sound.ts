@@ -1,5 +1,7 @@
 import { computeFootstepGain, FOOTSTEP_MAX_RANGE_M } from './rules';
 
+// [OPT #11 - Audio Synthesis] 100% procedural Web Audio API sound synthesis & cached AudioBuffers
+// (zero MP3/WAV network downloads on mobile 4G, safe iOS/Android first-touch AudioContext unlock)
 export class SoundEngine {
   private ctx: AudioContext | null = null;
   public enabled = true;

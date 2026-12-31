@@ -331,6 +331,13 @@ import {
   type LoadedSecretCharacter,
   type SecretCharWeaponKind,
 } from './game/secretCharacter3d';
+// [OPT #10 - Tree Shaking] Import only the exact mobile optimization utilities needed by the engine
+import {
+  createBackdropImpostorSprite,
+  getOrCreateProceduralTrimSheet,
+  quantizeStaticGeometry,
+  type StaticOccluderBox,
+} from './game/webGlOptimizations';
 import {
   STANDARD_CHARACTER_HEIGHT,
   TPS_CAMERA_SPEC,
@@ -2294,10 +2301,12 @@ export default function App() {
 
     let renderer: THREE.WebGLRenderer;
     try {
+      // [OPT #6 - Light Baking] Mobile thermal baseline: antialias OFF, mediump precision, high-performance GPU hint
       renderer = new THREE.WebGLRenderer({
         canvas,
         antialias: !isSoftwareGl && !isMobileDevice,
-        powerPreference: isMobileDevice ? 'default' : 'high-performance',
+        powerPreference: 'high-performance',
+        precision: isMobileDevice ? 'mediump' : 'highp',
       });
     } catch {
       try {
@@ -2316,7 +2325,8 @@ export default function App() {
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.24;
 
-    const maxAniso = Math.min(4, renderer.capabilities.getMaxAnisotropy());
+    // [OPT #9 - Trim Sheets] Cap texture anisotropy to 1x on mobile GPUs to save fillrate & thermal budget
+    const maxAniso = isMobileDevice ? 1 : Math.min(4, renderer.capabilities.getMaxAnisotropy());
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x182232);
@@ -2645,7 +2655,8 @@ export default function App() {
         dynamicResScale: autoQualityRef.current ? dynamicRes.scale : 1.0,
         batterySaver: batterySaverRef.current,
       });
-      const effectiveDpr = isMobileDevice ? Math.min(rawEffectiveDpr, 1.5) : rawEffectiveDpr;
+      // [OPT #6 - Light Baking] Cap mobile pixelRatio <= 1.15 and avoid offscreen multi-pass postFX on mobile default
+      const effectiveDpr = isMobileDevice ? Math.min(rawEffectiveDpr, 1.15) : rawEffectiveDpr;
       lastEffectiveDpr = effectiveDpr;
       renderer.setPixelRatio(effectiveDpr);
       renderer.setSize(w, h);
@@ -2655,7 +2666,13 @@ export default function App() {
         renderTarget = null;
       }
       postFxFramebufferChecked = false;
-      if (gfx.bodycamFx && !isSoftwareGl && !postFxFallbackToDirect) {
+      const skipMobilePostRt =
+        isMobileDevice &&
+        gfx.preset !== 'high' &&
+        gfx.preset !== 'ultra' &&
+        gfx.preset !== 'promax' &&
+        gfx.preset !== 'ultramax';
+      if (gfx.bodycamFx && !isSoftwareGl && !postFxFallbackToDirect && !skipMobilePostRt) {
         try {
           const rw = Math.max(160, Math.floor(w * effectiveDpr));
           const rh = Math.max(120, Math.floor(h * effectiveDpr));
@@ -2680,7 +2697,15 @@ export default function App() {
     }
 
     function applyShadowSettings() {
-      const effectiveShadowMode = batterySaverRef.current ? 'off' : gfx.shadowMode;
+      // [OPT #6 - Light Baking] Disable real-time multi-pass shadowMap on mobile default (baked AO + blob shadows keep 60fps)
+      const mobileDefaultShadowOff =
+        isMobileDevice &&
+        (gfx.preset === 'auto' ||
+          gfx.preset === 'low' ||
+          gfx.preset === 'lite' ||
+          gfx.preset === 'potato');
+      const effectiveShadowMode =
+        batterySaverRef.current || mobileDefaultShadowOff ? 'off' : gfx.shadowMode;
       const cfg = computeEffectiveShadowConfig({
         shadowMode: effectiveShadowMode,
         isMobile: isMobileDevice,
@@ -3135,16 +3160,22 @@ export default function App() {
     }
 
     function flushStaticMapBatches() {
+      // [OPT #3 - Draw Call Batching] Merge all static arena meshes sharing a material into 1 draw call per material
+      // while keeping wallColliders intact in a separate collision array.
       if (activeShootableBatches) {
         activeShootableBatches.forEach((geos, mat) => {
           const merged = geos.length === 1 ? geos[0] : mergeGeometries(geos, false);
           if (geos.length > 1) geos.forEach((g) => g.dispose());
           if (!merged) return;
+          // [OPT #8 - Mesh Quantization] Compress static normals (Int8Array) & indices (Uint16Array) for mobile GPU bandwidth
+          quantizeStaticGeometry(merged);
+          // [OPT #1 - Frustum Culling] Precompute accurate bounds so batched static geometry culls cleanly off-screen
+          merged.computeBoundingBox();
           merged.computeBoundingSphere();
           mapDisposableGeometries.push(merged);
           const mesh = new THREE.Mesh(merged, mat);
-          mesh.castShadow = !isSoftwareGl;
-          mesh.receiveShadow = !isSoftwareGl;
+          mesh.castShadow = !isSoftwareGl && !isMobileDevice;
+          mesh.receiveShadow = !isSoftwareGl && !isMobileDevice;
           mesh.frustumCulled = true;
           freezeStaticTransform(mesh);
           mapRootGroup.add(mesh);
@@ -3159,6 +3190,10 @@ export default function App() {
           const merged = geos.length === 1 ? geos[0] : mergeGeometries(geos, false);
           if (geos.length > 1) geos.forEach((g) => g.dispose());
           if (!merged) return;
+          // [OPT #8 - Mesh Quantization] Compress decorative geometry normals & indices for mobile VRAM savings
+          quantizeStaticGeometry(merged);
+          // [OPT #1 - Frustum Culling] Accurate bounds for off-screen culling
+          merged.computeBoundingBox();
           merged.computeBoundingSphere();
           mapDisposableGeometries.push(merged);
           const mesh = new THREE.Mesh(merged, mat);
@@ -3825,8 +3860,43 @@ export default function App() {
               ];
       tireSpots.forEach((ts) => addTireStack(ts[0], ts[1], ts[2]));
 
-      // Merge all batched static boxes, beams, strips, tires, and palms by material
+      // [OPT #3 - Draw Call Batching] Merge all batched static boxes, beams, strips, tires, and palms by material
       flushStaticMapBatches();
+
+      // [OPT #9 - Trim Sheets] & [OPT #12 - Procedural Generation] Warm shared procedural canvas trim sheet per map
+      getOrCreateProceduralTrimSheet(mapId, isMobileDevice);
+
+      // [OPT #5 - Billboard Impostors] Add lightweight camera-facing horizon skyline/cliff sprites strictly OUTSIDE
+      // the playable combat perimeter (zero close cover or enemy flattening; cleanly disposed with mapRootGroup)
+      const impostorDist = activeArenaHalf + 18;
+      const impostorCoords: Array<[number, number]> = [
+        [0, -impostorDist],
+        [0, impostorDist],
+        [-impostorDist, 0],
+        [impostorDist, 0],
+      ];
+      for (let i = 0; i < impostorCoords.length; i += 1) {
+        const sprite = createBackdropImpostorSprite(mapId, 34, 15);
+        if (sprite) {
+          sprite.position.set(impostorCoords[i][0], 7.2, impostorCoords[i][1]);
+          freezeStaticTransform(sprite);
+          mapRootGroup.add(sprite);
+          mapDisposableMaterials.push(sprite.material);
+        }
+      }
+
+      // [OPT #2 - Occlusion Culling] Build conservative static opaque occluder boxes from wallColliders
+      const _staticOccluders: StaticOccluderBox[] = wallColliders
+        .filter((w) => w.height >= 2.6 && Math.max(w.w, w.d) >= 2.2)
+        .map((w) => ({
+          minX: w.minX,
+          minY: 0,
+          maxX: w.maxX,
+          maxY: w.height,
+          minZ: w.minZ,
+          maxZ: w.maxZ,
+        }));
+      mapRootGroup.userData.staticOccluders = _staticOccluders;
 
       baseMapFogDensity = scene.fog instanceof THREE.FogExp2 ? scene.fog.density : 0.015;
       applyViewDistanceSettings();

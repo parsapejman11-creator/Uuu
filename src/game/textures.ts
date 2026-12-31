@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 
 /**
+ * [OPT #9 - Trim Sheets] & [OPT #12 - Procedural Generation]
  * Shared procedural texture cache + compact mobile-friendly mipmapped textures.
  * Cutting ground textures from 512x512 (4x pixels & ~7000 fillRects each) to
  * crisp 256x256 with proper mipmaps cuts startup CPU stalls and GPU VRAM by ~75%

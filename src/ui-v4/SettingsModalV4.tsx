@@ -240,7 +240,7 @@ const GfxTabPanel: React.FC<TabPanelBaseProps> = React.memo(({ state, dispatch }
       />
       <FlatSwitchRow
         id="uiv4-opt-perf-profiler"
-        label="پروفایلر عملکرد"
+        label="پروفایلر عملکرد (FPS / Draw Calls)"
         checked={state.showPerfProfiler}
         onChange={(enabled) => dispatch({ type: 'SET_SHOW_PERF_PROFILER', enabled })}
       />

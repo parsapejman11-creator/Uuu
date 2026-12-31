@@ -26,21 +26,30 @@ export const SecretCharacterPreview3D: React.FC<SecretCharacterPreview3DProps> =
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [loadState, setLoadState] = useState<'loading' | 'ready' | 'error'>('loading');
 
+  // Persistent preview scene refs so switching character skins never tears down WebGL or recompiles lights
+  const turntableRef = useRef<THREE.Group | null>(null);
+  const previewHandleRef = useRef<ReturnType<typeof attachSharedPreview> | null>(null);
+  // CharacterSkinCache: skinId -> instantiated preview character (instant <16ms visibility swap!)
+  const charCacheRef = useRef<Map<SecretSkinId, LoadedSecretCharacter>>(new Map());
+  const activeCharRef = useRef<LoadedSecretCharacter | null>(null);
+  const reducedMotionRef = useRef<boolean>(reducedMotion);
+
   useEffect(() => {
-    setLoadState('loading');
+    reducedMotionRef.current = reducedMotion;
+  }, [reducedMotion]);
+
+  // Mount single persistent preview scene ONCE (zero extra WebGL contexts, zero scene rebuild on skin tap)
+  useEffect(() => {
     const container = mountRef.current;
     if (!container) return;
-
-    let cancelled = false;
-    const abortCtrl = new AbortController();
 
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(32, 16 / 10, 0.1, 25);
     camera.position.set(0, 1.02, 3.15);
     camera.lookAt(0, 0.88, 0);
 
-    // Balanced mobile-friendly 3-point studio lighting tuned for matte PBR skin & crisp facial detail
-    const hemi = new THREE.HemisphereLight(0xeef6ff, 0x243042, 0.72);
+    // Balanced mobile-friendly 3-point studio lighting tuned for matte skin & crisp facial detail
+    const hemi = new THREE.HemisphereLight(0xeef6ff, 0x243042, 0.82);
     scene.add(hemi);
 
     const keyLight = new THREE.DirectionalLight(0xfff5e8, 0.96);
@@ -51,22 +60,18 @@ export const SecretCharacterPreview3D: React.FC<SecretCharacterPreview3DProps> =
     rimLight.position.set(-2.6, 2.1, -2.4);
     scene.add(rimLight);
 
-    const fillLight = new THREE.DirectionalLight(0xfde68a, 0.22);
+    const fillLight = new THREE.DirectionalLight(0xfde68a, 0.24);
     fillLight.position.set(-1.6, 0.9, 2.2);
     scene.add(fillLight);
 
-    // Subtle dark pedestal ring grounded at y = 0
-    const pedGeo = new THREE.CylinderGeometry(0.56, 0.64, 0.05, 28);
-    const pedMat = new THREE.MeshStandardMaterial({
-      color: 0x0f172a,
-      roughness: 0.62,
-      metalness: 0.35,
-    });
+    // Subtle dark pedestal ring grounded at y = 0 (low-poly 16 segments for mobile)
+    const pedGeo = new THREE.CylinderGeometry(0.56, 0.64, 0.05, 16);
+    const pedMat = new THREE.MeshLambertMaterial({ color: 0x0f172a });
     const pedestal = new THREE.Mesh(pedGeo, pedMat);
     pedestal.position.y = -0.025;
     scene.add(pedestal);
 
-    const ringGeo = new THREE.RingGeometry(0.56, 0.6, 32);
+    const ringGeo = new THREE.RingGeometry(0.56, 0.6, 20);
     const ringMat = new THREE.MeshBasicMaterial({
       color: 0x2dd4bf,
       transparent: true,
@@ -80,8 +85,8 @@ export const SecretCharacterPreview3D: React.FC<SecretCharacterPreview3DProps> =
 
     const turntable = new THREE.Group();
     scene.add(turntable);
+    turntableRef.current = turntable;
 
-    let loadedChar: LoadedSecretCharacter | null = null;
     let dragging = false;
     let lastX = 0;
     let userYawOffset = 0;
@@ -93,13 +98,14 @@ export const SecretCharacterPreview3D: React.FC<SecretCharacterPreview3DProps> =
       camera,
       toneMappingExposure: 0.96,
       onFrame: (dt, elapsed) => {
-        if (loadedChar) {
-          loadedChar.update(dt, 0, false);
-          if (!dragging && !reducedMotion) {
+        const active = activeCharRef.current;
+        if (active) {
+          active.update(dt, 0, false);
+          if (!dragging && !reducedMotionRef.current) {
             autoYaw += dt * 0.42;
           }
           turntable.rotation.y = autoYaw + userYawOffset;
-          if (!loadedChar.hasAnimations && !loadedChar.proceduralRig?.hasUsableRig && !reducedMotion) {
+          if (!active.hasAnimations && !active.proceduralRig?.hasUsableRig && !reducedMotionRef.current) {
             turntable.position.y = Math.sin(elapsed * 1.9) * 0.012;
           } else {
             turntable.position.y = 0;
@@ -117,6 +123,7 @@ export const SecretCharacterPreview3D: React.FC<SecretCharacterPreview3DProps> =
       return;
     }
 
+    previewHandleRef.current = handle;
     scene.environment = handle.envTexture;
 
     const onPointerDown = (e: PointerEvent) => {
@@ -151,12 +158,57 @@ export const SecretCharacterPreview3D: React.FC<SecretCharacterPreview3DProps> =
     container.addEventListener('pointerup', onPointerUp);
     container.addEventListener('pointercancel', onPointerUp);
 
+    return () => {
+      container.removeEventListener('pointerdown', onPointerDown);
+      container.removeEventListener('pointermove', onPointerMove);
+      container.removeEventListener('pointerup', onPointerUp);
+      container.removeEventListener('pointercancel', onPointerUp);
+      handle.detach();
+      previewHandleRef.current = null;
+      activeCharRef.current = null;
+      charCacheRef.current.forEach((inst) => {
+        turntable.remove(inst.root);
+        inst.dispose();
+      });
+      charCacheRef.current.clear();
+      turntableRef.current = null;
+      pedGeo.dispose();
+      pedMat.dispose();
+      ringGeo.dispose();
+      ringMat.dispose();
+    };
+  }, []);
+
+  // Swap active character skin instantaneously from CharacterSkinCache (or lazy-load once on first view)
+  useEffect(() => {
+    const turntable = turntableRef.current;
+    const handle = previewHandleRef.current;
+    if (!turntable || !handle) return;
+
+    // Hide all cached skins first (O(1) visibility toggle, zero shader recompilation)
+    charCacheRef.current.forEach((inst) => {
+      inst.root.visible = false;
+    });
+
+    const cached = charCacheRef.current.get(skinId);
+    if (cached) {
+      cached.root.visible = true;
+      activeCharRef.current = cached;
+      setLoadState('ready');
+      handle.requestRenderNow();
+      return;
+    }
+
+    let cancelled = false;
+    const abortCtrl = new AbortController();
+    setLoadState('loading');
+
     void loadSecretCharacterModel({
       skinId,
       targetHeight: 1.75,
       initialWeaponKind: 'none',
       showHolsteredWeapon: false,
-      maxAnisotropy: handle.maxAnisotropy,
+      maxAnisotropy: 1,
       signal: abortCtrl.signal,
     }).then((result) => {
       if (cancelled) {
@@ -167,8 +219,13 @@ export const SecretCharacterPreview3D: React.FC<SecretCharacterPreview3DProps> =
         setLoadState('error');
         return;
       }
-      loadedChar = result;
+      charCacheRef.current.forEach((inst) => {
+        inst.root.visible = false;
+      });
+      result.root.visible = true;
       turntable.add(result.root);
+      charCacheRef.current.set(skinId, result);
+      activeCharRef.current = result;
       setLoadState('ready');
       handle.requestRenderNow();
     });
@@ -176,22 +233,8 @@ export const SecretCharacterPreview3D: React.FC<SecretCharacterPreview3DProps> =
     return () => {
       cancelled = true;
       abortCtrl.abort();
-      container.removeEventListener('pointerdown', onPointerDown);
-      container.removeEventListener('pointermove', onPointerMove);
-      container.removeEventListener('pointerup', onPointerUp);
-      container.removeEventListener('pointercancel', onPointerUp);
-      handle.detach();
-      if (loadedChar) {
-        turntable.remove(loadedChar.root);
-        loadedChar.dispose();
-        loadedChar = null;
-      }
-      pedGeo.dispose();
-      pedMat.dispose();
-      ringGeo.dispose();
-      ringMat.dispose();
     };
-  }, [skinId, reducedMotion]);
+  }, [skinId]);
 
   return (
     <div

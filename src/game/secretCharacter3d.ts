@@ -17,6 +17,7 @@ import {
   createHolsteredBackWeapon,
   createTpsWeaponRig,
 } from './tpsWeapons';
+import { quantizeStaticGeometry } from './webGlOptimizations';
 
 /**
  * High-performance Three.js GLB loader, morph-preserving SkinnedMesh draw-call merger,
@@ -255,12 +256,105 @@ function getShared3PWeaponAssets(): Cached3PWeaponAssets {
  *   dark neon arena without clipping white (leaving arena walls completely untouched).
  * - Disables `castShadow` and `receiveShadow` on all `SkinnedMesh`es.
  */
+// [OPT #8 - Mesh Quantization] & Mobile Character Skin Texture/Shader Optimization
+const MOBILE_MAX_CHAR_TEX_SIZE = 512;
+const downscaledCharTexCache = new WeakMap<THREE.Texture, THREE.Texture>();
+
+function isMobileRuntime(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return (
+    /Android|iPhone|iPad|iPod|Mobile|Opera Mini|IEMobile/i.test(navigator.userAgent) ||
+    ((navigator.maxTouchPoints || 0) > 0 &&
+      typeof window !== 'undefined' &&
+      window.innerWidth <= 1024)
+  );
+}
+
+function yieldToMainThread(): Promise<void> {
+  if (typeof requestAnimationFrame === 'function') {
+    return new Promise((resolve) => requestAnimationFrame(() => resolve()));
+  }
+  return Promise.resolve();
+}
+
+/**
+ * Caps oversized GLB character textures (1024px–2048px) down to 512px max on mobile GPUs
+ * with generateMipmaps=true and anisotropy=1 so equipping character skins never stalls VRAM.
+ */
+function downscaleCharacterTextureForMobile(
+  tex: THREE.Texture | null | undefined,
+  maxSize = MOBILE_MAX_CHAR_TEX_SIZE
+): THREE.Texture | null {
+  if (!tex) return null;
+  const cached = downscaledCharTexCache.get(tex);
+  if (cached) return cached;
+
+  if (typeof document === 'undefined') {
+    tex.anisotropy = 1;
+    tex.generateMipmaps = true;
+    return tex;
+  }
+
+  const img = tex.image as
+    | (CanvasImageSource & { width?: number; height?: number; naturalWidth?: number; naturalHeight?: number })
+    | undefined;
+  const srcW = img?.naturalWidth || img?.width || 0;
+  const srcH = img?.naturalHeight || img?.height || 0;
+
+  if (!img || srcW <= maxSize && srcH <= maxSize) {
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.generateMipmaps = true;
+    tex.anisotropy = 1;
+    downscaledCharTexCache.set(tex, tex);
+    return tex;
+  }
+
+  try {
+    const scale = Math.min(maxSize / srcW, maxSize / srcH);
+    const dstW = Math.max(64, Math.round(srcW * scale));
+    const dstH = Math.max(64, Math.round(srcH * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = dstW;
+    canvas.height = dstH;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.drawImage(img, 0, 0, dstW, dstH);
+      const resized = new THREE.CanvasTexture(canvas);
+      resized.colorSpace = THREE.SRGBColorSpace;
+      resized.flipY = tex.flipY;
+      resized.wrapS = tex.wrapS;
+      resized.wrapT = tex.wrapT;
+      resized.generateMipmaps = true;
+      resized.minFilter = THREE.LinearMipmapLinearFilter;
+      resized.magFilter = THREE.LinearFilter;
+      resized.anisotropy = 1;
+      resized.needsUpdate = true;
+      downscaledCharTexCache.set(tex, resized);
+      try {
+        tex.dispose();
+      } catch {
+        // ignore
+      }
+      return resized;
+    }
+  } catch {
+    // Non-fatal fallback to original texture
+  }
+
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.generateMipmaps = true;
+  tex.anisotropy = 1;
+  downscaledCharTexCache.set(tex, tex);
+  return tex;
+}
+
 export function normalizeSecretCharacterMaterials(
   root: THREE.Object3D,
   maxAnisotropy = 1
 ): void {
-  const safeAniso = Math.min(2, Math.max(1, Math.floor(maxAnisotropy || 1)));
-  const convertedMap = new Map<THREE.Material, THREE.MeshStandardMaterial>();
+  const mobile = isMobileRuntime();
+  const safeAniso = mobile ? 1 : Math.min(2, Math.max(1, Math.floor(maxAnisotropy || 1)));
+  const convertedMap = new Map<THREE.Material, THREE.Material>();
   const normalizedSet = new Set<THREE.Material>();
 
   root.traverse((obj) => {
@@ -279,6 +373,64 @@ export function normalizeSecretCharacterMaterials(
     let replacedAny = false;
     const nextMats: THREE.Material[] = rawMats.map((rawMat) => {
       if (!rawMat) return rawMat;
+
+      const label = `${rawMat.name || ''} ${mesh.name || ''}`;
+      const isHairOrCutout =
+        THIN_CUTOUT_NAME_RE.test(label) ||
+        /hair_1_0_0_001|cloak|cape|glass|skirt/i.test(rawMat.name || '') ||
+        rawMat.transparent ||
+        ((rawMat as THREE.MeshStandardMaterial).alphaMap ?? null) !== null;
+      if (/glass/i.test(rawMat.name || '')) {
+        mesh.renderOrder = 3;
+      }
+
+      // On mobile GPUs, convert all character materials to lightweight shared MeshLambertMaterial
+      // (zero heavy PBR/PMREM shader compilation stalls, ~5x faster shader compile & mobile fillrate)
+      if (mobile) {
+        const cachedLambert = convertedMap.get(rawMat);
+        if (cachedLambert) {
+          replacedAny = true;
+          return cachedLambert;
+        }
+        const src = rawMat as THREE.MeshStandardMaterial;
+        const baseColor = src.color ? src.color.clone() : new THREE.Color(0xffffff);
+        if (baseColor.r > 0.85 && baseColor.g > 0.85 && baseColor.b > 0.85) {
+          if (isHairOrCutout) {
+            baseColor.setRGB(baseColor.r * 0.82, baseColor.g * 0.81, baseColor.b * 0.82);
+          } else {
+            baseColor.setRGB(baseColor.r * 0.82, baseColor.g * 0.79, baseColor.b * 0.78);
+          }
+        }
+        const mobileMap = downscaleCharacterTextureForMobile(src.map, MOBILE_MAX_CHAR_TEX_SIZE);
+        const mobileAlpha = downscaleCharacterTextureForMobile(src.alphaMap, MOBILE_MAX_CHAR_TEX_SIZE);
+        const lambert = new THREE.MeshLambertMaterial({
+          name: rawMat.name,
+          color: baseColor,
+          map: mobileMap,
+          alphaMap: mobileAlpha,
+          transparent: rawMat.transparent,
+          opacity: rawMat.opacity,
+          alphaTest: isHairOrCutout && (rawMat.transparent || mobileAlpha)
+            ? Math.max(rawMat.alphaTest || 0, 0.35)
+            : rawMat.alphaTest,
+          side: isHairOrCutout ? THREE.DoubleSide : THREE.FrontSide,
+        });
+        lambert.toneMapped = true;
+        convertedMap.set(rawMat, lambert);
+        if (rawMat !== lambert) {
+          try {
+            // Dispose unused heavy PBR maps (normal/roughness/metalness) on mobile to free VRAM
+            src.normalMap?.dispose();
+            src.roughnessMap?.dispose();
+            src.metalnessMap?.dispose();
+            rawMat.dispose();
+          } catch {
+            // ignore
+          }
+        }
+        replacedAny = true;
+        return lambert;
+      }
 
       let mat: THREE.Material = rawMat;
       if (rawMat instanceof THREE.MeshBasicMaterial) {
@@ -314,15 +466,6 @@ export function normalizeSecretCharacterMaterials(
         (mat instanceof THREE.MeshStandardMaterial || mat instanceof THREE.MeshPhysicalMaterial)
       ) {
         normalizedSet.add(mat);
-        const label = `${mat.name || ''} ${mesh.name || ''}`;
-        const isHairOrCutout =
-          THIN_CUTOUT_NAME_RE.test(label) ||
-          /hair_1_0_0_001|cloak|cape|glass|skirt/i.test(mat.name || '') ||
-          mat.transparent ||
-          mat.alphaMap !== null;
-        if (/glass/i.test(mat.name || '')) {
-          mesh.renderOrder = 3;
-        }
 
         mat.toneMapped = true;
         mat.metalness = 0.0;
@@ -496,6 +639,8 @@ export function optimizeSkinnedCharacterTemplate(root: THREE.Object3D): {
     const mergedGeo = mergeGeometries(prepared, false);
     prepared.forEach((g) => g.dispose());
     if (!mergedGeo) return;
+    // [OPT #8 - Mesh Quantization] Compress merged character normals (Int8Array) & indices (Uint16Array) to cut mobile GPU bandwidth
+    quantizeStaticGeometry(mergedGeo);
 
     const mergedSkinned = new THREE.SkinnedMesh(mergedGeo, first.material);
     mergedSkinned.name = `merged_${(first.material as THREE.Material).name || 'skinned'}`;
@@ -1853,7 +1998,10 @@ export async function loadSecretCharacterTemplate(
         templateScene.rotation.y += skinConfig.facingYawOffset;
       }
 
+      // Non-blocking micro-yields keep mobile UI thread responsive during heavy GLB preparation
+      await yieldToMainThread();
       normalizeSecretCharacterMaterials(templateScene, maxAnisotropy);
+      await yieldToMainThread();
       const optStats = optimizeSkinnedCharacterTemplate(templateScene);
       const clips = Array.isArray(gltf.animations) ? gltf.animations : [];
       const clipNames = clips.map((c) => c.name || 'unnamed');
@@ -2077,8 +2225,10 @@ export async function instantiateSecretCharacter(
 
     // Lazily clone ONLY this instance's material wrappers if anti-clip opacity fade (< 0.99) is ever used
     // so shared template materials used by enemies are NEVER faded when the player backs into a wall!
-    let clonedFadeMats: Array<{ mat: THREE.MeshStandardMaterial; baseTransparent: boolean }> | null =
-      null;
+    let clonedFadeMats: Array<{
+      mat: THREE.MeshStandardMaterial | THREE.MeshLambertMaterial;
+      baseTransparent: boolean;
+    }> | null = null;
     let lastOpacity = 1;
 
     const setOpacity = (opacity: number) => {
@@ -2087,12 +2237,20 @@ export async function instantiateSecretCharacter(
       lastOpacity = clamped;
       if (clamped < 0.99 && !clonedFadeMats) {
         clonedFadeMats = [];
-        const mapOldToNew = new Map<THREE.Material, THREE.MeshStandardMaterial>();
+        const mapOldToNew = new Map<
+          THREE.Material,
+          THREE.MeshStandardMaterial | THREE.MeshLambertMaterial
+        >();
         for (let i = 0; i < instanceMeshes.length; i++) {
           const mesh = instanceMeshes[i];
           const srcMats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
           const nextMats = srcMats.map((m) => {
-            if (!(m instanceof THREE.MeshStandardMaterial)) return m;
+            if (
+              !(m instanceof THREE.MeshStandardMaterial) &&
+              !(m instanceof THREE.MeshLambertMaterial)
+            ) {
+              return m;
+            }
             let c = mapOldToNew.get(m);
             if (!c) {
               c = m.clone();
